@@ -334,6 +334,11 @@ class InMemoryCollection:
                 return InMemoryResult(deleted_count=1)
         return InMemoryResult(deleted_count=0)
 
+    async def delete_many(self, filter_query: Dict[str, Any], session: Any = None) -> InMemoryResult:
+        before = len(self.docs)
+        self.docs = [d for d in self.docs if not _match_doc(d, filter_query)]
+        return InMemoryResult(deleted_count=before - len(self.docs))
+
     async def aggregate(self, pipeline: List[Dict[str, Any]]) -> InMemoryCursor:
         rows: List[Dict[str, Any]] = [copy.deepcopy(d) for d in self.docs]
         for stage in pipeline:

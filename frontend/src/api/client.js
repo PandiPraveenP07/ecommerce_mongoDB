@@ -37,10 +37,12 @@ export const api = {
   login: (payload) => request("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   requestOtp: (payload) => request("/auth/otp/request", { method: "POST", body: JSON.stringify(payload) }),
   verifyOtp: (payload) => request("/auth/otp/verify", { method: "POST", body: JSON.stringify(payload) }),
+  resetPassword: (payload) => request("/auth/password-reset", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request("/auth/me"),
 
   // Users & Addresses
   updateProfile: (payload) => request("/users/me", { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteMyAccount: () => request("/users/me", { method: "DELETE" }),
   listCustomers: () => request("/users/customers"),
   listAddresses: () => request("/users/addresses"),
   createAddress: (payload) => request("/users/addresses", { method: "POST", body: JSON.stringify(payload) }),
@@ -103,6 +105,12 @@ export const api = {
     request(`/orders/${id}/status`, { method: "PATCH", body: JSON.stringify(payload) }),
   listPayments: () => request("/payments"),
   getPaymentByOrder: (orderId) => request(`/payments/order/${orderId}`),
+  initiatePayment: (payload) => request("/payments/initiate", { method: "POST", body: JSON.stringify(payload) }),
+  sandboxAuthorize: (orderId) => request(`/payments/sandbox-authorize/${orderId}`, { method: "POST" }),
+  verifyPayment: (payload) => request("/payments/verify", { method: "POST", body: JSON.stringify(payload) }),
+  failPayment: (payload) => request("/payments/fail", { method: "POST", body: JSON.stringify(payload) }),
+  refundPayment: (paymentId, payload) =>
+    request(`/payments/${paymentId}/refund`, { method: "POST", body: JSON.stringify(payload) }),
 
   // Coupons
   listCoupons: () => request("/coupons"),

@@ -12,7 +12,13 @@ from app.repositories.delivery_repository import DeliveryAgentRepository
 from app.repositories.engagement_repository import LoyaltyTransactionRepository, OTPRecordRepository
 from app.repositories.seller_repository import SellerRepository
 from app.repositories.user_repository import UserRepository
-from app.schemas.auth import LoginRequest, OTPRequest, OTPVerifyRequest, RegisterRequest
+from app.schemas.auth import (
+    LoginRequest,
+    OTPRequest,
+    OTPVerifyRequest,
+    PasswordResetConfirmRequest,
+    RegisterRequest,
+)
 from app.utils.security import (
     create_access_token,
     generate_otp,
@@ -107,6 +113,22 @@ class AuthService:
         token = create_access_token(str(user["_id"]), user["role"])
         return {"access_token": token, "token_type": "bearer", "user": user}
 
+    async def reset_password_with_otp(self, payload: PasswordResetConfirmRequest) -> Dict[str, str]:
+        record = await self.otps.find_valid(payload.email, "password_reset")
+        if not record:
+            raise DomainError("Password reset OTP expired or not found", status_code=400)
+        if record["code_hash"] != hash_otp(payload.code):
+            raise DomainError("Invalid OTP code", status_code=400)
+        await self.otps.delete_by_id(record["_id"])
+        user = await self.users.find_by_email(payload.email)
+        if not user:
+            raise NotFoundError("User not found")
+        await self.users.update_by_id(
+            user["_id"],
+            {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": utc_now()}},
+        )
+        return {"message": "Password updated successfully"}
+
     async def request_otp(self, payload: OTPRequest) -> Dict[str, Any]:
         user = await self.users.find_by_email(payload.email)
         if not user:
@@ -142,3 +164,19 @@ class AuthService:
             ) or user
         token = create_access_token(str(user["_id"]), user["role"])
         return {"access_token": token, "token_type": "bearer", "user": user}
+
+    async def reset_password_with_otp(self, payload: PasswordResetConfirmRequest) -> Dict[str, str]:
+        record = await self.otps.find_valid(payload.email, "password_reset")
+        if not record:
+            raise DomainError("Password reset OTP expired or not found", status_code=400)
+        if record["code_hash"] != hash_otp(payload.code):
+            raise DomainError("Invalid OTP code", status_code=400)
+        await self.otps.delete_by_id(record["_id"])
+        user = await self.users.find_by_email(payload.email)
+        if not user:
+            raise NotFoundError("User not found")
+        await self.users.update_by_id(
+            user["_id"],
+            {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": utc_now()}},
+        )
+        return {"message": "Password updated successfully"}

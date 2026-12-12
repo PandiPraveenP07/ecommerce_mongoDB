@@ -2,16 +2,18 @@ import React, { useEffect, useState } from "react";
 import { MapPin, ShieldCheck, X } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import PaymentGatewayModal from "./PaymentGatewayModal";
 
 export default function CheckoutModal({ onClose, onSuccess }) {
   const { user, cart, refreshUserData, showToast } = useAuth();
   const [addresses, setAddresses] = useState([]);
   const [selectedAddressId, setSelectedAddressId] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("card");
+  const [paymentMethod, setPaymentMethod] = useState("upi");
   const [redeemPoints, setRedeemPoints] = useState(0);
   const [notes, setNotes] = useState("");
   const [showNewAddress, setShowNewAddress] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [gatewaySession, setGatewaySession] = useState(null);
 
   const [addrForm, setAddrForm] = useState({
     label: "Home",
@@ -63,16 +65,27 @@ export default function CheckoutModal({ onClose, onSuccess }) {
     }
     setBusy(true);
     try {
-      const order = await api.checkout({
-        address_id: selectedAddressId,
-        payment_method: paymentMethod,
-        coupon_code: cart.coupon_code || null,
-        redeem_loyalty_points: Number(redeemPoints) || 0,
-        notes: notes || null,
-      });
-      await refreshUserData();
-      showToast(`Order ${order.order_number} confirmed!`);
-      onSuccess(order);
+      if (paymentMethod === "cod") {
+        const order = await api.checkout({
+          address_id: selectedAddressId,
+          payment_method: "cod",
+          coupon_code: cart.coupon_code || null,
+          redeem_loyalty_points: Number(redeemPoints) || 0,
+          notes: notes || null,
+        });
+        await refreshUserData();
+        showToast(`Order ${order.order_number} placed (Cash on Delivery)!`);
+        onSuccess(order);
+      } else {
+        const session = await api.initiatePayment({
+          address_id: selectedAddressId,
+          payment_method: paymentMethod,
+          coupon_code: cart.coupon_code || null,
+          redeem_loyalty_points: Number(redeemPoints) || 0,
+          notes: notes || null,
+        });
+        setGatewaySession(session);
+      }
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -80,11 +93,30 @@ export default function CheckoutModal({ onClose, onSuccess }) {
     }
   };
 
+  if (gatewaySession) {
+    return (
+      <PaymentGatewayModal
+        session={gatewaySession}
+        initialMethod={paymentMethod}
+        onSuccess={async (order) => {
+          setGatewaySession(null);
+          await refreshUserData();
+          showToast(`Payment verified! Order ${order.order_number} confirmed.`);
+          onSuccess(order);
+        }}
+        onCancel={async () => {
+          setGatewaySession(null);
+          await refreshUserData();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-          <h2 style={{ margin: 0 }}>Atomic Transactional Checkout</h2>
+          <h2 style={{ margin: 0 }}>Secure Checkout &amp; Payment Gateway</h2>
           <button className="btn btn-sm" onClick={onClose}>
             <X size={16} />
           </button>
@@ -114,7 +146,7 @@ export default function CheckoutModal({ onClose, onSuccess }) {
                 <button className="btn btn-primary btn-sm">Save Address</button>
               </form>
             ) : addresses.length === 0 ? (
-              <p style={{ color: "var(--muted)", fontSize: "0.88rem" }}>No saved addresses yet. Add one above.</p>
+              <p style={{ color: "var(--muted)", fontSize: "0.88rem" }}>No saved addresses yet. Click Add Address above.</p>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {addresses.map((addr) => (
@@ -157,11 +189,11 @@ export default function CheckoutModal({ onClose, onSuccess }) {
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
               >
+                <option value="upi">UPI Instant (GPay / PhonePe)</option>
                 <option value="card">Credit / Debit Card</option>
-                <option value="upi">UPI Instant</option>
                 <option value="netbanking">Net Banking</option>
                 <option value="wallet">STYLEHUB Wallet</option>
-                <option value="cod">Cash on Delivery</option>
+                <option value="cod">Cash on Delivery (COD)</option>
               </select>
             </div>
             <div>
@@ -188,15 +220,19 @@ export default function CheckoutModal({ onClose, onSuccess }) {
           <div className="card" style={{ background: "var(--surface-alt)", padding: 12, fontSize: "0.85rem" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
               <ShieldCheck size={16} color="#1f7a55" />
-              Atomic Inventory &amp; Multi-Document Transaction Protection
+              Atomic Inventory + Cryptographic Payment Verification
             </div>
             <div style={{ color: "var(--muted)", marginTop: 4 }}>
-              Stock is conditionally reserved, payment &amp; shipment are created together, and loyalty points are awarded atomically.
+              Stock is reserved before opening the payment gateway and automatically restored if payment is cancelled.
             </div>
           </div>
 
           <button className="btn btn-primary" disabled={busy} onClick={handleCheckout}>
-            {busy ? "Processing Checkout..." : `Place Order (Est. ₹${Number(cart.estimated_total).toLocaleString()})`}
+            {busy
+              ? "Connecting to Gateway..."
+              : paymentMethod === "cod"
+              ? `Place COD Order (Est. ₹${Number(cart.estimated_total).toLocaleString()})`
+              : `Proceed to Pay (Est. ₹${Number(cart.estimated_total).toLocaleString()})`}
           </button>
         </div>
       </div>

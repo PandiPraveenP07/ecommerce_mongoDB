@@ -195,6 +195,7 @@ COLLECTION_VALIDATORS: Dict[str, Dict[str, Any]] = {
                 "total_amount": {"bsonType": ["double", "int"], "minimum": 0},
                 "status": {
                     "enum": [
+                        "awaiting_payment",
                         "pending",
                         "confirmed",
                         "processing",

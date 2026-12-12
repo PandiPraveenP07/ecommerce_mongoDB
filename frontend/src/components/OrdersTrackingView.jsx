@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { MapPin, RotateCcw, Search, Truck } from "lucide-react";
+import { MapPin, Receipt, RotateCcw, Search, Truck } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -8,6 +8,7 @@ export default function OrdersTrackingView() {
   const [orders, setOrders] = useState([]);
   const [returns, setReturns] = useState([]);
   const [selectedShipment, setSelectedShipment] = useState(null);
+  const [selectedReceipt, setSelectedReceipt] = useState(null);
   const [trackingQuery, setTrackingQuery] = useState("");
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnReason, setReturnReason] = useState("");
@@ -159,11 +160,24 @@ export default function OrdersTrackingView() {
                 ))}
               </div>
 
-              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+              <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
                 <button className="btn btn-sm" onClick={() => viewShipment(order._id)}>
                   <Truck size={14} /> Track Shipment
                 </button>
-                {["pending", "confirmed", "processing"].includes(order.status) && (
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      const pay = await api.getPaymentByOrder(order._id);
+                      setSelectedReceipt({ order, pay });
+                    } catch (err) {
+                      showToast(err.message);
+                    }
+                  }}
+                >
+                  <Receipt size={14} /> Payment Receipt
+                </button>
+                {["awaiting_payment", "pending", "confirmed", "processing"].includes(order.status) && (
                   <button className="btn btn-sm btn-danger" onClick={() => handleCancelOrder(order._id)}>
                     Cancel Order
                   </button>
@@ -198,6 +212,40 @@ export default function OrdersTrackingView() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {selectedReceipt && (
+        <div className="modal-backdrop" onClick={() => setSelectedReceipt(null)}>
+          <div className="modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Payment Receipt — {selectedReceipt.order.order_number}</h3>
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: "0.88rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Gateway</span><strong>{selectedReceipt.pay.gateway || "sandbox"}</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Method</span><strong>{selectedReceipt.pay.method.toUpperCase()}</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Status</span><span className="pill success">{selectedReceipt.pay.status}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Transaction Ref</span><strong>{selectedReceipt.pay.provider_ref || "Pending COD"}</strong>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Subtotal</span><span>₹{Number(selectedReceipt.order.subtotal).toLocaleString()}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>Tax (8% GST)</span><span>₹{Number(selectedReceipt.order.tax_amount).toLocaleString()}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+                <strong>Total Paid</strong><strong>₹{Number(selectedReceipt.pay.amount).toLocaleString()}</strong>
+              </div>
+            </div>
+            <button className="btn btn-primary btn-sm" style={{ marginTop: 12 }} onClick={() => setSelectedReceipt(null)}>
+              Close
+            </button>
           </div>
         </div>
       )}

@@ -548,3 +548,102 @@ async def test_empty_store_shows_zero_products_until_seller_inputs(test_db):
         assert len(seller_view.json()["items"]) == 1
 
 
+@pytest.mark.asyncio
+async def test_payment_gateway_hmac_verify_fail_refund_webhook_and_account_delete(client):
+    # Register fresh customer
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "payuser@example.com", "password": "Password123", "full_name": "Pay User", "role": "customer"},
+    )
+    assert reg.status_code == 201
+    hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Add address & item to cart
+    addr = (await client.post(
+        "/api/v1/users/addresses",
+        headers=hdr,
+        json={"recipient_name": "Pay User", "phone": "+91-9876543210", "line1": "12 Church St", "city": "Bengaluru", "state": "KA", "postal_code": "560001"},
+    )).json()
+    prods = (await client.get("/api/v1/products?is_auction=false&limit=1")).json()["items"]
+    pid = prods[0]["_id"]
+    orig_stock = prods[0]["available_qty"]
+    await client.post("/api/v1/cart/items", headers=hdr, json={"product_id": pid, "qty": 2})
+
+    # 1. Initiate payment & simulate failure -> stock MUST restore atomically
+    init_fail = await client.post(
+        "/api/v1/payments/initiate",
+        headers=hdr,
+        json={"address_id": addr["_id"], "payment_method": "upi"},
+    )
+    assert init_fail.status_code == 200, init_fail.text
+    assert (await client.get(f"/api/v1/products/{pid}")).json()["available_qty"] == orig_stock - 2
+
+    failed = await client.post(
+        "/api/v1/payments/fail",
+        headers=hdr,
+        json={"order_id": init_fail.json()["order_id"], "reason": "Bank declined"},
+    )
+    assert failed.status_code == 200
+    assert failed.json()["payment_status"] == "failed"
+    assert (await client.get(f"/api/v1/products/{pid}")).json()["available_qty"] == orig_stock
+
+    # 2. Initiate payment again -> reject forged signature -> authorize & verify HMAC -> capture
+    init_ok = (await client.post(
+        "/api/v1/payments/initiate",
+        headers=hdr,
+        json={"address_id": addr["_id"], "payment_method": "card"},
+    )).json()
+
+    forged = await client.post(
+        "/api/v1/payments/verify",
+        headers=hdr,
+        json={
+            "order_id": init_ok["order_id"],
+            "gateway_order_id": init_ok["gateway_order_id"],
+            "gateway_payment_id": "pay_forged_123",
+            "gateway_signature": "bad_sig",
+        },
+    )
+    assert forged.status_code == 400
+
+    auth = (await client.post(f"/api/v1/payments/sandbox-authorize/{init_ok['order_id']}", headers=hdr)).json()
+    verified = await client.post(
+        "/api/v1/payments/verify",
+        headers=hdr,
+        json={
+            "order_id": init_ok["order_id"],
+            "gateway_order_id": auth["gateway_order_id"],
+            "gateway_payment_id": auth["gateway_payment_id"],
+            "gateway_signature": auth["gateway_signature"],
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["payment_status"] == "paid"
+    assert verified.json()["status"] == "confirmed"
+
+    # 3. Admin issues refund via gateway endpoint
+    admin_tok = (await client.post("/api/v1/auth/login", json={"email": "admin@stylehub.com", "password": "Admin@123"})).json()["access_token"]
+    refund = await client.post(
+        f"/api/v1/payments/{init_ok['payment_id']}/refund",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"reason": "Customer requested refund"},
+    )
+    assert refund.status_code == 200
+    assert refund.json()["status"] == "refunded"
+
+    # 4. Password reset via OTP + Play Store account deletion
+    otp_req = (await client.post("/api/v1/auth/otp/request", json={"email": "payuser@example.com", "purpose": "password_reset"})).json()
+    rst = await client.post(
+        "/api/v1/auth/password-reset",
+        json={"email": "payuser@example.com", "code": otp_req["dev_otp"], "new_password": "NewPassword99"},
+    )
+    assert rst.status_code == 200
+
+    relogin = await client.post("/api/v1/auth/login", json={"email": "payuser@example.com", "password": "NewPassword99"})
+    assert relogin.status_code == 200
+    new_hdr = {"Authorization": f"Bearer {relogin.json()['access_token']}"}
+    del_acc = await client.delete("/api/v1/users/me", headers=new_hdr)
+    assert del_acc.status_code == 204
+    assert (await client.get("/api/v1/auth/me", headers=new_hdr)).status_code == 401
+
+

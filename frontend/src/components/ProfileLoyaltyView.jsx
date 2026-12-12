@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Award, Clock, MapPin, Trash2 } from "lucide-react";
+import { Award, Clock, FileText, MapPin, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export default function ProfileLoyaltyView() {
-  const { user, refreshUserData, showToast } = useAuth();
+  const { user, refreshUserData, logout, showToast } = useAuth();
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [addresses, setAddresses] = useState([]);
   const [loyalty, setLoyalty] = useState([]);
   const [history, setHistory] = useState([]);
+  const [showLegal, setShowLegal] = useState(false);
 
   const loadData = async () => {
     try {
@@ -135,6 +136,53 @@ export default function ProfileLoyaltyView() {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      <div className="card" style={{ marginTop: 22, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <strong>Privacy, Legal &amp; Account Controls</strong>
+          <div style={{ fontSize: "0.82rem", color: "var(--muted)" }}>
+            STYLEHUB stores data securely in MongoDB. You may review policies or permanently delete your account.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="btn btn-sm" onClick={() => setShowLegal(true)}>
+            <FileText size={14} /> Privacy &amp; Terms
+          </button>
+          <button
+            className="btn btn-sm btn-danger"
+            onClick={async () => {
+              if (!window.confirm("Permanently delete your STYLEHUB account and personal data?")) return;
+              try {
+                await api.deleteMyAccount();
+                showToast("Account deleted");
+                logout();
+              } catch (err) {
+                showToast(err.message);
+              }
+            }}
+          >
+            <Trash2 size={14} /> Delete Account
+          </button>
+        </div>
+      </div>
+
+      {showLegal && (
+        <div className="modal-backdrop" onClick={() => setShowLegal(false)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>STYLEHUB Privacy, Terms &amp; Refund Policy</h2>
+            <p style={{ fontSize: "0.88rem", color: "var(--muted)", lineHeight: 1.6 }}>
+              <strong>Privacy Policy:</strong> We collect only account, address, and order details necessary to fulfill orders, verify payments, and track deliveries. You can delete your account anytime from this screen.
+            </p>
+            <p style={{ fontSize: "0.88rem", color: "var(--muted)", lineHeight: 1.6 }}>
+              <strong>Payments &amp; Refunds:</strong> Online payments are verified via cryptographic HMAC signatures. Cancelled orders and approved returns are refunded to the original payment method.
+            </p>
+            <p style={{ fontSize: "0.88rem", color: "var(--muted)", lineHeight: 1.6 }}>
+              <strong>Bidding Vault Terms:</strong> Winning bids on limited-edition lots are binding and include serialized authenticity certification.
+            </p>
+            <button className="btn btn-primary btn-sm" onClick={() => setShowLegal(false)}>Close</button>
           </div>
         </div>
       )}

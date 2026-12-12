@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Award, Gavel, ShieldCheck, X, Zap } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import PaymentGatewayModal from "./PaymentGatewayModal";
 
 function formatRemaining(endsAt) {
   const diff = new Date(endsAt).getTime() - Date.now();
@@ -19,8 +20,9 @@ export default function AuctionDetailModal({ auctionId, onClose, onRequireAuth, 
   const [countdown, setCountdown] = useState("");
   const [addresses, setAddresses] = useState([]);
   const [selectedAddressId, setSelectedAddressId] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("card");
+  const [paymentMethod, setPaymentMethod] = useState("upi");
   const [busy, setBusy] = useState(false);
+  const [gatewaySession, setGatewaySession] = useState(null);
 
   const loadAuction = async () => {
     try {
@@ -76,20 +78,38 @@ export default function AuctionDetailModal({ auctionId, onClose, onRequireAuth, 
     }
     setBusy(true);
     try {
-      const fn = buyNow ? api.buyNowAuction : api.settleAuction;
-      const order = await fn(auctionId, {
+      const session = await api.initiatePayment({
         address_id: selectedAddressId,
         payment_method: paymentMethod,
+        auction_id: auctionId,
+        buy_now: buyNow,
       });
-      await refreshUserData();
-      showToast(`Vault Lot Secured! Order ${order.order_number}`);
-      onOrderCreated(order);
+      setGatewaySession(session);
     } catch (err) {
       showToast(err.message);
     } finally {
       setBusy(false);
     }
   };
+
+  if (gatewaySession) {
+    return (
+      <PaymentGatewayModal
+        session={gatewaySession}
+        initialMethod={paymentMethod}
+        onSuccess={async (order) => {
+          setGatewaySession(null);
+          await refreshUserData();
+          showToast(`Vault Lot Secured! Order ${order.order_number}`);
+          onOrderCreated(order);
+        }}
+        onCancel={async () => {
+          setGatewaySession(null);
+          await loadAuction();
+        }}
+      />
+    );
+  }
 
   if (!auction) {
     return (

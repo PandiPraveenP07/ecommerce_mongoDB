@@ -23,6 +23,22 @@ async def update_my_profile(
     return await UserService(db).update_profile(current_user["_id"], payload)
 
 
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_my_account(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: AsyncDatabase = Depends(get_database),
+) -> None:
+    """Google Play Store data-deletion compliance endpoint."""
+    uid = current_user["_id"]
+    await db["carts"].delete_many({"user_id": uid})
+    await db["wishlists"].delete_many({"user_id": uid})
+    await db["addresses"].delete_many({"user_id": uid})
+    await db["notifications"].delete_many({"user_id": uid})
+    await db["search_history"].delete_many({"user_id": uid})
+    await db["recently_viewed"].delete_many({"user_id": uid})
+    await db["users"].delete_one({"_id": uid})
+
+
 @router.get("/customers", response_model=List[UserPublic])
 async def list_customers(
     _: Dict[str, Any] = Depends(require_roles("admin")),

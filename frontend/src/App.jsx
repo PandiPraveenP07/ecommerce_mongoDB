@@ -12,6 +12,7 @@ import StudioDashboardView from "./components/StudioDashboardView";
 import AuctionVaultView from "./components/AuctionVaultView";
 import SellerHomeView from "./components/SellerHomeView";
 import DeliveryAgentHomeView from "./components/DeliveryAgentHomeView";
+import MobileBottomNav from "./components/MobileBottomNav";
 
 function getHomeTab(role) {
   if (role === "seller") return "seller_home";
@@ -92,6 +93,12 @@ function Shell() {
       )}
 
       {showAuthModal && <AuthModal onClose={() => setShowAuthModal(false)} />}
+
+      <MobileBottomNav
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        onOpenAuth={() => setShowAuthModal(true)}
+      />
     </>
   );
 }

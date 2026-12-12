@@ -1,0 +1,18 @@
+{
+  "name": "STYLEHUB — Luxury Fashion & Bidding Vault",
+  "short_name": "STYLEHUB",
+  "description": "Shop curated fashion, bid on limited-edition luxury drops, and track live deliveries.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#faf8f5",
+  "theme_color": "#161514",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

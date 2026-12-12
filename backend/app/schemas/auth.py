@@ -32,6 +32,12 @@ class OTPVerifyRequest(BaseModel):
     purpose: Literal["login", "verify_email", "password_reset"] = "login"
 
 
+class PasswordResetConfirmRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=4, max_length=8)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 class UserPublic(MongoBaseModel):
     id: PyObjectId = Field(..., alias="_id")
     email: EmailStr

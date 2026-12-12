@@ -36,7 +36,17 @@ class Settings(BaseSettings):
     OTP_EXPIRE_SECONDS: int = 300
 
     # CORS
-    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,capacitor://localhost,http://localhost"
+
+    # Payment Gateway (supports: sandbox | razorpay | stripe)
+    PAYMENT_GATEWAY_PROVIDER: str = "sandbox"
+    PAYMENT_SANDBOX_SECRET: str = "stylehub-sandbox-hmac-secret-key-2026"
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_PUBLISHABLE_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
 
     @property
     def cors_origin_list(self) -> List[str]:

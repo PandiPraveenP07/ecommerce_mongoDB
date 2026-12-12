@@ -5,10 +5,11 @@ import { useAuth } from "../context/AuthContext";
 
 export default function AuthModal({ onClose }) {
   const { loginWithToken, showToast } = useAuth();
-  const [mode, setMode] = useState("login"); // login | register | otp
+  const [mode, setMode] = useState("login"); // login | register | otp | reset
   const [form, setForm] = useState({
     email: "",
     password: "",
+    new_password: "",
     full_name: "",
     phone: "",
     role: "customer",
@@ -67,6 +68,21 @@ export default function AuthModal({ onClose }) {
           await loginWithToken(res);
           onClose();
         }
+      } else if (mode === "reset") {
+        if (!devOtp) {
+          const otpRes = await api.requestOtp({ email: form.email, purpose: "password_reset" });
+          setDevOtp(otpRes.dev_otp || "SENT");
+          showToast(`Reset OTP generated: ${otpRes.dev_otp || "check email"}`);
+        } else {
+          await api.resetPassword({
+            email: form.email,
+            code: form.otp_code,
+            new_password: form.new_password,
+          });
+          showToast("Password reset! Sign in with your new password.");
+          setDevOtp("");
+          setMode("login");
+        }
       }
     } catch (err) {
       setError(err.message);
@@ -94,8 +110,11 @@ export default function AuthModal({ onClose }) {
           <button className={`tab-btn ${mode === "register" ? "active" : ""}`} onClick={() => setMode("register")}>
             Register
           </button>
-          <button className={`tab-btn ${mode === "otp" ? "active" : ""}`} onClick={() => setMode("otp")}>
-            OTP (TTL)
+          <button className={`tab-btn ${mode === "otp" ? "active" : ""}`} onClick={() => { setDevOtp(""); setMode("otp"); }}>
+            OTP
+          </button>
+          <button className={`tab-btn ${mode === "reset" ? "active" : ""}`} onClick={() => { setDevOtp(""); setMode("reset"); }}>
+            Reset
           </button>
         </div>
 
@@ -145,7 +164,7 @@ export default function AuthModal({ onClose }) {
             onChange={(e) => setForm({ ...form, email: e.target.value })}
           />
 
-          {mode !== "otp" && (
+          {mode !== "otp" && mode !== "reset" && (
             <input
               className="input"
               type="password"
@@ -156,7 +175,7 @@ export default function AuthModal({ onClose }) {
             />
           )}
 
-          {mode === "otp" && devOtp && (
+          {(mode === "otp" || mode === "reset") && devOtp && (
             <>
               <div className="pill success">Dev OTP generated: {devOtp}</div>
               <input
@@ -166,6 +185,16 @@ export default function AuthModal({ onClose }) {
                 value={form.otp_code}
                 onChange={(e) => setForm({ ...form, otp_code: e.target.value })}
               />
+              {mode === "reset" && (
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="New Password (min 6 chars)"
+                  required
+                  value={form.new_password}
+                  onChange={(e) => setForm({ ...form, new_password: e.target.value })}
+                />
+              )}
             </>
           )}
 
@@ -176,6 +205,10 @@ export default function AuthModal({ onClose }) {
               ? "Sign In"
               : mode === "register"
               ? "Create Account"
+              : mode === "reset"
+              ? devOtp
+                ? "Confirm Password Reset"
+                : "Send Reset OTP"
               : devOtp
               ? "Verify OTP & Sign In"
               : "Send OTP"}

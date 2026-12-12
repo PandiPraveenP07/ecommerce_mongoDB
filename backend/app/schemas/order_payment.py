@@ -17,6 +17,7 @@ class CheckoutRequest(BaseModel):
 
 class OrderStatusUpdate(BaseModel):
     status: Literal[
+        "awaiting_payment",
         "pending",
         "confirmed",
         "processing",
@@ -74,8 +75,52 @@ class PaymentResponse(MongoBaseModel):
     amount: float
     currency: str = "INR"
     method: str
+    gateway: Optional[str] = "sandbox"
+    gateway_order_id: Optional[str] = None
     provider_ref: Optional[str] = None
     status: str
     refunded_amount: float = 0.0
     paid_at: Optional[datetime] = None
     created_at: datetime
+
+
+class PaymentInitiateRequest(BaseModel):
+    address_id: PyObjectId
+    payment_method: Literal["card", "upi", "netbanking", "wallet"] = "upi"
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
+    redeem_loyalty_points: int = Field(default=0, ge=0)
+    notes: Optional[str] = Field(default=None, max_length=400)
+    auction_id: Optional[PyObjectId] = None
+    buy_now: bool = False
+
+
+class PaymentInitiateResponse(BaseModel):
+    gateway: str
+    order_id: PyObjectId
+    order_number: str
+    payment_id: PyObjectId
+    gateway_order_id: str
+    amount: float
+    amount_paise: int
+    currency: str = "INR"
+    key_id: str
+    customer_name: str
+    customer_email: str
+    customer_phone: Optional[str] = None
+
+
+class PaymentVerifyRequest(BaseModel):
+    order_id: PyObjectId
+    gateway_order_id: str
+    gateway_payment_id: str
+    gateway_signature: Optional[str] = None
+
+
+class PaymentFailRequest(BaseModel):
+    order_id: PyObjectId
+    reason: Optional[str] = "Cancelled by customer"
+
+
+class PaymentRefundRequest(BaseModel):
+    amount: Optional[float] = Field(default=None, gt=0)
+    reason: Optional[str] = "Customer refund"

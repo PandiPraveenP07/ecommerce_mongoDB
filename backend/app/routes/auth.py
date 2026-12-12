@@ -10,6 +10,7 @@ from app.schemas.auth import (
     LoginRequest,
     OTPRequest,
     OTPVerifyRequest,
+    PasswordResetConfirmRequest,
     RegisterRequest,
     TokenResponse,
     UserPublic,
@@ -45,6 +46,13 @@ async def verify_otp(
     payload: OTPVerifyRequest, db: AsyncDatabase = Depends(get_database)
 ) -> Dict[str, Any]:
     return await AuthService(db).verify_otp(payload)
+
+
+@router.post("/password-reset")
+async def reset_password(
+    payload: PasswordResetConfirmRequest, db: AsyncDatabase = Depends(get_database)
+) -> Dict[str, str]:
+    return await AuthService(db).reset_password_with_otp(payload)
 
 
 @router.get("/me", response_model=UserPublic)
