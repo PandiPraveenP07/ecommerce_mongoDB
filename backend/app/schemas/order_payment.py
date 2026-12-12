@@ -96,6 +96,8 @@ class PaymentInitiateRequest(BaseModel):
 
 class PaymentInitiateResponse(BaseModel):
     gateway: str
+    is_live_gateway: bool = False
+    checkout_url: Optional[str] = None
     order_id: PyObjectId
     order_number: str
     payment_id: PyObjectId
@@ -112,8 +114,9 @@ class PaymentInitiateResponse(BaseModel):
 class PaymentVerifyRequest(BaseModel):
     order_id: PyObjectId
     gateway_order_id: str
-    gateway_payment_id: str
+    gateway_payment_id: Optional[str] = None
     gateway_signature: Optional[str] = None
+    stripe_session_id: Optional[str] = None
 
 
 class PaymentFailRequest(BaseModel):

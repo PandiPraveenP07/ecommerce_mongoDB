@@ -14,6 +14,7 @@ export default function CheckoutModal({ onClose, onSuccess }) {
   const [showNewAddress, setShowNewAddress] = useState(false);
   const [busy, setBusy] = useState(false);
   const [gatewaySession, setGatewaySession] = useState(null);
+  const [gatewayInfo, setGatewayInfo] = useState(null);
 
   const [addrForm, setAddrForm] = useState({
     label: "Home",
@@ -43,6 +44,7 @@ export default function CheckoutModal({ onClose, onSuccess }) {
 
   useEffect(() => {
     loadAddresses();
+    api.gatewayConfig().then(setGatewayInfo).catch(() => {});
   }, []);
 
   const handleCreateAddress = async (e) => {
@@ -218,9 +220,18 @@ export default function CheckoutModal({ onClose, onSuccess }) {
           />
 
           <div className="card" style={{ background: "var(--surface-alt)", padding: 12, fontSize: "0.85rem" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
-              <ShieldCheck size={16} color="#1f7a55" />
-              Atomic Inventory + Cryptographic Payment Verification
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontWeight: 600 }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <ShieldCheck size={16} color="#1f7a55" />
+                Atomic Inventory + Gateway Verification
+              </span>
+              {gatewayInfo && (
+                <span className={`pill ${gatewayInfo.is_live_gateway ? "success" : "warning"}`}>
+                  {gatewayInfo.is_live_gateway
+                    ? `LIVE: ${gatewayInfo.active_gateway.toUpperCase()}`
+                    : "SANDBOX TEST MODE"}
+                </span>
+              )}
             </div>
             <div style={{ color: "var(--muted)", marginTop: 4 }}>
               Stock is reserved before opening the payment gateway and automatically restored if payment is cancelled.

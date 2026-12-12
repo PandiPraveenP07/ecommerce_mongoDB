@@ -24,8 +24,12 @@ export default function PaymentGatewayModal({ session, initialMethod = "upi", on
   const [bank, setBank] = useState("HDFC Bank");
   const [busy, setBusy] = useState(false);
 
-  // If live Razorpay keys are configured on backend, launch Razorpay Checkout automatically
+  // If live Razorpay or Stripe Checkout is active on backend, launch real provider SDK/Checkout
   useEffect(() => {
+    if (session?.gateway === "stripe" && session?.checkout_url) {
+      window.location.href = session.checkout_url;
+      return;
+    }
     if (session?.gateway !== "razorpay") return;
     let cancelled = false;
     (async () => {
@@ -184,7 +188,9 @@ export default function PaymentGatewayModal({ session, initialMethod = "upi", on
 
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.78rem", color: "var(--muted)", marginBottom: 14 }}>
           <ShieldCheck size={15} color="#1f7a55" />
-          256-bit HMAC-SHA256 verified server capture. Failed payments auto-restore stock.
+          {session.is_live_gateway
+            ? `Redirecting to ${session.gateway.toUpperCase()} secure checkout...`
+            : "Test Sandbox Mode (set RAZORPAY_KEY_ID/SECRET or STRIPE_SECRET_KEY in backend/.env for real charges)."}
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

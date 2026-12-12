@@ -1,4 +1,4 @@
-"""Production-ready Payment Gateway service supporting Razorpay, Stripe, and HMAC-signed Sandbox."""
+"""Production-ready Payment Gateway service supporting Razorpay, Stripe Checkout, WebSockets, and HMAC Sandbox."""
 
 import hashlib
 import hmac
@@ -26,6 +26,7 @@ from app.repositories.order_payment_repository import OrderRepository, PaymentRe
 from app.repositories.user_repository import AddressRepository, UserRepository
 from app.schemas.order_payment import PaymentInitiateRequest, PaymentVerifyRequest
 from app.services.cart_wishlist_service import compute_coupon_discount
+from app.utils.change_streams import broadcaster
 
 
 class PaymentGatewayService:
@@ -48,19 +49,48 @@ class PaymentGatewayService:
 
     def _active_provider(self) -> str:
         prov = self.settings.PAYMENT_GATEWAY_PROVIDER.lower()
-        if prov == "razorpay" and self.settings.RAZORPAY_KEY_ID and self.settings.RAZORPAY_KEY_SECRET:
+        has_rzp = bool(self.settings.RAZORPAY_KEY_ID and self.settings.RAZORPAY_KEY_SECRET)
+        has_stripe = bool(self.settings.STRIPE_SECRET_KEY)
+        if prov == "razorpay" and has_rzp:
             return "razorpay"
-        if prov == "stripe" and self.settings.STRIPE_SECRET_KEY:
+        if prov == "stripe" and has_stripe:
             return "stripe"
+        if self.settings.PAYMENT_STRICT_LIVE:
+            raise DomainError(
+                "Live payment gateway keys are required (configure RAZORPAY_KEY_ID/SECRET or STRIPE_SECRET_KEY in .env)",
+                status_code=503,
+            )
         return "sandbox"
+
+    def gateway_status(self) -> Dict[str, Any]:
+        has_rzp = bool(self.settings.RAZORPAY_KEY_ID and self.settings.RAZORPAY_KEY_SECRET)
+        has_stripe = bool(self.settings.STRIPE_SECRET_KEY)
+        prov = self.settings.PAYMENT_GATEWAY_PROVIDER.lower()
+        active = "razorpay" if (prov == "razorpay" and has_rzp) else "stripe" if (prov == "stripe" and has_stripe) else "sandbox"
+        return {
+            "requested_provider": prov,
+            "active_gateway": active,
+            "is_live_gateway": active in ("razorpay", "stripe"),
+            "strict_live": self.settings.PAYMENT_STRICT_LIVE,
+            "configured": {
+                "razorpay": has_rzp,
+                "stripe": has_stripe,
+            },
+        }
 
     def _hmac_hex(self, secret: str, message: str) -> str:
         return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
 
     async def _create_gateway_order(
-        self, provider: str, amount_paise: int, currency: str, receipt: str
-    ) -> tuple[str, str]:
-        """Return (gateway_order_id, public_key_id)."""
+        self,
+        provider: str,
+        order_id: ObjectId,
+        amount_paise: int,
+        currency: str,
+        receipt: str,
+        user: Dict[str, Any],
+    ) -> tuple[str, str, Optional[str]]:
+        """Return (gateway_order_id, public_key_id, checkout_url)."""
         if provider == "razorpay":
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.post(
@@ -71,25 +101,40 @@ class PaymentGatewayService:
                 if res.status_code >= 400:
                     raise DomainError(f"Razorpay order creation failed: {res.text}", status_code=502)
                 data = res.json()
-                return data["id"], self.settings.RAZORPAY_KEY_ID
+                return data["id"], self.settings.RAZORPAY_KEY_ID, None
 
         if provider == "stripe":
+            base_url = self.settings.FRONTEND_BASE_URL.rstrip("/")
+            success_url = f"{base_url}/?stripe_status=success&order_id={order_id}&session_id={{CHECKOUT_SESSION_ID}}"
+            cancel_url = f"{base_url}/?stripe_status=cancel&order_id={order_id}"
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.post(
-                    "https://api.stripe.com/v1/payment_intents",
+                    "https://api.stripe.com/v1/checkout/sessions",
                     headers={"Authorization": f"Bearer {self.settings.STRIPE_SECRET_KEY}"},
-                    data={"amount": amount_paise, "currency": currency.lower(), "metadata[receipt]": receipt},
+                    data={
+                        "mode": "payment",
+                        "success_url": success_url,
+                        "cancel_url": cancel_url,
+                        "customer_email": user["email"],
+                        "line_items[0][price_data][currency]": currency.lower(),
+                        "line_items[0][price_data][product_data][name]": f"STYLEHUB Order {receipt}",
+                        "line_items[0][price_data][unit_amount]": str(amount_paise),
+                        "line_items[0][quantity]": "1",
+                        "metadata[order_id]": str(order_id),
+                        "metadata[order_number]": receipt,
+                    },
                 )
                 if res.status_code >= 400:
-                    raise DomainError(f"Stripe PaymentIntent creation failed: {res.text}", status_code=502)
+                    raise DomainError(f"Stripe Checkout creation failed: {res.text}", status_code=502)
                 data = res.json()
-                return data["id"], self.settings.STRIPE_PUBLISHABLE_KEY or "pk_live_stripe"
+                return data["id"], self.settings.STRIPE_PUBLISHABLE_KEY or "pk_live_stripe", data.get("url")
 
-        return f"order_sh_{secrets.token_hex(6)}", "rzp_sandbox_stylehub"
+        return f"order_sh_{secrets.token_hex(6)}", "rzp_sandbox_stylehub", None
 
     async def initiate_payment(
         self, user: Dict[str, Any], payload: PaymentInitiateRequest
     ) -> Dict[str, Any]:
+        provider = self._active_provider()
         user_id = user["_id"]
         address = await self.addresses.find_by_id(payload.address_id)
         if not address or address["user_id"] != user_id:
@@ -210,13 +255,13 @@ class PaymentGatewayService:
                     await self.users.adjust_loyalty_points(user_id, redeemed_points)
                 raise
 
+        pending_order_id = ObjectId()
         order_number = f"SH-{'VAULT-' if auction_id else ''}{now.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
-        provider = self._active_provider()
         amount_paise = max(int(round(total_amount * 100)), 100)
 
         try:
-            gateway_order_id, key_id = await self._create_gateway_order(
-                provider, amount_paise, "INR", order_number
+            gateway_order_id, key_id, checkout_url = await self._create_gateway_order(
+                provider, pending_order_id, amount_paise, "INR", order_number, user
             )
         except Exception:
             for prod_id, qty in deducted_items:
@@ -241,6 +286,7 @@ class PaymentGatewayService:
         }
 
         order_doc = {
+            "_id": pending_order_id,
             "order_number": order_number,
             "user_id": user_id,
             "address_id": address["_id"],
@@ -281,6 +327,8 @@ class PaymentGatewayService:
 
         return {
             "gateway": provider,
+            "is_live_gateway": provider in ("razorpay", "stripe"),
+            "checkout_url": checkout_url,
             "order_id": created_order["_id"],
             "order_number": order_number,
             "payment_id": created_payment["_id"],
@@ -330,22 +378,46 @@ class PaymentGatewayService:
             raise DomainError("Gateway order ID mismatch", status_code=400)
 
         gateway = payment.get("gateway", "sandbox")
+        provider_ref = payload.gateway_payment_id or payload.gateway_order_id
+
         if gateway == "razorpay":
+            if not payload.gateway_payment_id:
+                raise DomainError("Missing Razorpay payment ID", status_code=400)
             expected = self._hmac_hex(
                 self.settings.RAZORPAY_KEY_SECRET,
                 f"{payload.gateway_order_id}|{payload.gateway_payment_id}",
             )
             if not payload.gateway_signature or not hmac.compare_digest(expected, payload.gateway_signature):
                 raise DomainError("Invalid Razorpay payment signature", status_code=400)
+            # Cross-verify payment status & amount directly with Razorpay REST API
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                rzp_res = await client.get(
+                    f"https://api.razorpay.com/v1/payments/{payload.gateway_payment_id}",
+                    auth=(self.settings.RAZORPAY_KEY_ID, self.settings.RAZORPAY_KEY_SECRET),
+                )
+                if rzp_res.status_code >= 400:
+                    raise DomainError("Could not confirm payment with Razorpay API", status_code=502)
+                rzp_pay = rzp_res.json()
+                if rzp_pay.get("status") not in ("captured", "authorized"):
+                    raise DomainError(f"Razorpay payment status is {rzp_pay.get('status')}", status_code=400)
+                if int(rzp_pay.get("amount", 0)) < int(round(payment["amount"] * 100)):
+                    raise DomainError("Paid amount mismatch with Razorpay", status_code=400)
         elif gateway == "stripe":
+            sess_id = payload.stripe_session_id or payload.gateway_order_id
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.get(
-                    f"https://api.stripe.com/v1/payment_intents/{payload.gateway_order_id}",
+                    f"https://api.stripe.com/v1/checkout/sessions/{sess_id}",
                     headers={"Authorization": f"Bearer {self.settings.STRIPE_SECRET_KEY}"},
                 )
-                if res.status_code >= 400 or res.json().get("status") != "succeeded":
-                    raise DomainError("Stripe PaymentIntent is not succeeded", status_code=400)
+                if res.status_code >= 400:
+                    raise DomainError("Failed to verify Stripe Checkout Session", status_code=502)
+                sess = res.json()
+                if sess.get("payment_status") != "paid":
+                    raise DomainError("Stripe Checkout Session is not paid", status_code=400)
+                provider_ref = sess.get("payment_intent") or sess_id
         else:
+            if not payload.gateway_payment_id:
+                raise DomainError("Missing payment ID", status_code=400)
             expected = self._hmac_hex(
                 self.settings.PAYMENT_SANDBOX_SECRET,
                 f"{payload.gateway_order_id}|{payload.gateway_payment_id}",
@@ -353,7 +425,7 @@ class PaymentGatewayService:
             if not payload.gateway_signature or not hmac.compare_digest(expected, payload.gateway_signature):
                 raise DomainError("Invalid payment gateway signature", status_code=400)
 
-        return await self._finalize_captured_order(order, payment, payload.gateway_payment_id)
+        return await self._finalize_captured_order(order, payment, provider_ref)
 
     async def _finalize_captured_order(
         self, order: Dict[str, Any], payment: Dict[str, Any], provider_ref: str
@@ -378,7 +450,6 @@ class PaymentGatewayService:
             {"$set": {"status": "confirmed", "payment_status": "paid", "updated_at": now}},
         )
 
-        # Handle auction settlement or cart clearing
         auction_id = order.get("auction_id")
         if auction_id:
             await self.auctions.atomic_claim_for_settlement(auction_id, ["live", "ended"])
@@ -392,7 +463,6 @@ class PaymentGatewayService:
         else:
             await self.carts.clear_cart(user_id)
 
-        # Log loyalty redemption if used, plus award earned points
         redeemed = int(order.get("redeemed_loyalty_points", 0) or 0)
         if redeemed > 0:
             u_now = await self.users.find_by_id(user_id)
@@ -423,7 +493,6 @@ class PaymentGatewayService:
                 }
             )
 
-        # Create shipment if not already present
         if not await self.shipments.find_by_order_id(order_id):
             dest_loc = order.get("shipping_address_snapshot", {}).get("location") or GeoPoint.from_lat_lng(
                 12.9716, 77.5946
@@ -468,6 +537,16 @@ class PaymentGatewayService:
                 "created_at": now,
             }
         )
+        await broadcaster.push_to_user(
+            str(user_id),
+            {
+                "event": "payment_captured",
+                "order_id": str(order_id),
+                "order_number": order["order_number"],
+                "status": "confirmed",
+                "provider_ref": provider_ref,
+            },
+        )
         return updated_order or order
 
     async def fail_payment(
@@ -497,6 +576,15 @@ class PaymentGatewayService:
         redeemed = int(order.get("redeemed_loyalty_points", 0) or 0)
         if redeemed > 0:
             await self.users.adjust_loyalty_points(order["user_id"], redeemed)
+        await broadcaster.push_to_user(
+            str(order["user_id"]),
+            {
+                "event": "payment_failed",
+                "order_id": str(order_id),
+                "order_number": order["order_number"],
+                "status": "failed",
+            },
+        )
         return updated_order or order
 
     async def process_refund(
@@ -522,12 +610,12 @@ class PaymentGatewayService:
                 )
                 if res.status_code >= 400:
                     raise DomainError(f"Razorpay refund failed: {res.text}", status_code=502)
-        elif gateway == "stripe" and payment.get("gateway_order_id"):
+        elif gateway == "stripe" and payment.get("provider_ref"):
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.post(
                     "https://api.stripe.com/v1/refunds",
                     headers={"Authorization": f"Bearer {self.settings.STRIPE_SECRET_KEY}"},
-                    data={"payment_intent": payment["gateway_order_id"], "amount": int(round(refund_amt * 100))},
+                    data={"payment_intent": payment["provider_ref"], "amount": int(round(refund_amt * 100))},
                 )
                 if res.status_code >= 400:
                     raise DomainError(f"Stripe refund failed: {res.text}", status_code=502)
@@ -554,16 +642,33 @@ class PaymentGatewayService:
         )
         return updated or payment
 
-    async def handle_webhook(self, raw_body: bytes, signature: Optional[str]) -> Dict[str, Any]:
-        """Verify Razorpay/Sandbox webhook signature and reconcile payment capture."""
-        secret = self.settings.RAZORPAY_WEBHOOK_SECRET or self.settings.PAYMENT_SANDBOX_SECRET
-        if signature:
+    async def handle_webhook(
+        self, raw_body: bytes, razorpay_sig: Optional[str], stripe_sig: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Verify Razorpay/Stripe/Sandbox webhook signatures and reconcile payment state."""
+        if razorpay_sig:
+            secret = self.settings.RAZORPAY_WEBHOOK_SECRET or self.settings.RAZORPAY_KEY_SECRET or self.settings.PAYMENT_SANDBOX_SECRET
             expected = self._hmac_hex(secret, raw_body.decode("utf-8"))
-            if not hmac.compare_digest(expected, signature):
-                raise DomainError("Invalid webhook signature", status_code=400)
+            if not hmac.compare_digest(expected, razorpay_sig):
+                raise DomainError("Invalid Razorpay webhook signature", status_code=400)
 
         event = json.loads(raw_body.decode("utf-8"))
-        event_type = event.get("event", "")
+        event_type = event.get("event") or event.get("type", "")
+
+        # Stripe webhook reconciliation
+        if event_type == "checkout.session.completed":
+            session_obj = event.get("data", {}).get("object", {})
+            gw_order_id = session_obj.get("id")
+            gw_pay_id = session_obj.get("payment_intent") or gw_order_id
+            if gw_order_id:
+                payment = await self.payments.find_one({"gateway_order_id": gw_order_id})
+                if payment and payment["status"] != "captured":
+                    order = await self.orders.find_by_id(payment["order_id"])
+                    if order:
+                        await self._finalize_captured_order(order, payment, gw_pay_id)
+                        return {"status": "reconciled", "event": event_type}
+
+        # Razorpay / Sandbox webhook reconciliation
         entity = event.get("payload", {}).get("payment", {}).get("entity", {})
         gw_order_id = entity.get("order_id")
         gw_pay_id = entity.get("id") or f"wh_{secrets.token_hex(4)}"

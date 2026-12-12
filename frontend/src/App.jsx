@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { api } from "./api/client";
 import Navbar from "./components/Navbar";
 import AuthModal from "./components/AuthModal";
 import CatalogView from "./components/CatalogView";
@@ -22,11 +23,45 @@ function getHomeTab(role) {
 }
 
 function Shell() {
-  const { user, loading } = useAuth();
+  const { user, loading, refreshUserData, showToast } = useAuth();
   const [activeTab, setActiveTab] = useState("shop");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedProductId, setSelectedProductId] = useState(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+
+  // Handle Stripe Hosted Checkout return redirects
+  useEffect(() => {
+    if (!user) return;
+    const params = new URLSearchParams(window.location.search);
+    const stripeStatus = params.get("stripe_status");
+    const orderId = params.get("order_id");
+    const sessionId = params.get("session_id");
+    if (!stripeStatus || !orderId) return;
+
+    window.history.replaceState({}, document.title, window.location.pathname);
+    if (stripeStatus === "success" && sessionId) {
+      api
+        .verifyPayment({
+          order_id: orderId,
+          gateway_order_id: sessionId,
+          stripe_session_id: sessionId,
+        })
+        .then(async (order) => {
+          await refreshUserData();
+          showToast(`Stripe Payment Verified! Order ${order.order_number} confirmed.`);
+          setActiveTab("orders");
+        })
+        .catch((err) => showToast(err.message));
+    } else if (stripeStatus === "cancel") {
+      api
+        .failPayment({ order_id: orderId, reason: "Cancelled on Stripe Checkout" })
+        .then(async () => {
+          await refreshUserData();
+          showToast("Stripe checkout cancelled & stock restored");
+        })
+        .catch(() => {});
+    }
+  }, [user?._id]);
 
   // Switch home page automatically when user role changes (login / logout / role switch)
   useEffect(() => {

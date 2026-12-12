@@ -67,7 +67,13 @@ export function AuthProvider({ children }) {
       ws.onmessage = (evt) => {
         try {
           const data = JSON.parse(evt.data);
-          showToast(`Order ${data.order_number}: ${data.status}`);
+          if (data.event === "payment_captured") {
+            showToast(`Payment confirmed for ${data.order_number}`);
+          } else if (data.event === "payment_failed") {
+            showToast(`Payment failed for ${data.order_number}`);
+          } else {
+            showToast(`Order ${data.order_number}: ${data.status}`);
+          }
           api.listNotifications().then(setNotifications).catch(() => {});
         } catch {
           // ignore malformed event

@@ -104,6 +104,7 @@ export const api = {
   updateOrderStatus: (id, payload) =>
     request(`/orders/${id}/status`, { method: "PATCH", body: JSON.stringify(payload) }),
   listPayments: () => request("/payments"),
+  gatewayConfig: () => request("/payments/gateway-config"),
   getPaymentByOrder: (orderId) => request(`/payments/order/${orderId}`),
   initiatePayment: (payload) => request("/payments/initiate", { method: "POST", body: JSON.stringify(payload) }),
   sandboxAuthorize: (orderId) => request(`/payments/sandbox-authorize/${orderId}`, { method: "POST" }),

@@ -40,7 +40,9 @@ class Settings(BaseSettings):
 
     # Payment Gateway (supports: sandbox | razorpay | stripe)
     PAYMENT_GATEWAY_PROVIDER: str = "sandbox"
+    PAYMENT_STRICT_LIVE: bool = False
     PAYMENT_SANDBOX_SECRET: str = "stylehub-sandbox-hmac-secret-key-2026"
+    FRONTEND_BASE_URL: str = "http://127.0.0.1:5173"
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""

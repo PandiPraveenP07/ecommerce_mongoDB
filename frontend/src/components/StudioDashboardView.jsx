@@ -16,6 +16,8 @@ export default function StudioDashboardView() {
   const [returns, setReturns] = useState([]);
   const [shipments, setShipments] = useState([]);
   const [auctions, setAuctions] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [gatewayConfig, setGatewayConfig] = useState(null);
   const [nearbyAgents, setNearbyAgents] = useState([]);
   const [geoCoords, setGeoCoords] = useState({ lat: 12.9716, lng: 77.5946 });
   const [newAuction, setNewAuction] = useState({
@@ -69,16 +71,20 @@ export default function StudioDashboardView() {
       }
 
       if (["admin", "seller"].includes(user.role)) {
-        const [ana, inv, ships, aucs] = await Promise.all([
+        const [ana, inv, ships, aucs, pays, gw] = await Promise.all([
           api.revenueAnalytics(30),
           api.listInventory(),
           api.listShipments(),
           api.listAuctions(),
+          api.listPayments().catch(() => []),
+          api.gatewayConfig().catch(() => null),
         ]);
         setAnalytics(ana);
         setInventory(inv);
         setShipments(ships);
         setAuctions(aucs);
+        setPayments(pays);
+        setGatewayConfig(gw);
         const nonAuctionProds = (prods.items || []).filter((p) => !p.is_auction);
         if (nonAuctionProds.length && !newAuction.product_id) {
           setNewAuction((a) => ({ ...a, product_id: nonAuctionProds[0]._id }));
@@ -245,6 +251,9 @@ export default function StudioDashboardView() {
             </button>
             <button className={`tab-btn ${tab === "vault" ? "active" : ""}`} onClick={() => setTab("vault")}>
               <Gavel size={14} /> Bidding Vault
+            </button>
+            <button className={`tab-btn ${tab === "payments" ? "active" : ""}`} onClick={() => setTab("payments")}>
+              Payments &amp; Gateway
             </button>
           </>
         )}
@@ -546,6 +555,78 @@ export default function StudioDashboardView() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "payments" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          <div className="card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <h3 style={{ margin: "0 0 4px" }}>Payment Gateway Status</h3>
+                <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+                  Configured in <code>backend/.env</code> (Razorpay, Stripe Checkout, or HMAC Sandbox)
+                </div>
+              </div>
+              {gatewayConfig && (
+                <span className={`pill ${gatewayConfig.is_live_gateway ? "success" : "warning"}`}>
+                  Active: {gatewayConfig.active_gateway.toUpperCase()} ({gatewayConfig.is_live_gateway ? "LIVE KEYS" : "SANDBOX"})
+                </span>
+              )}
+            </div>
+            {gatewayConfig && !gatewayConfig.is_live_gateway && (
+              <p style={{ margin: "10px 0 0", fontSize: "0.84rem", color: "var(--warning)" }}>
+                To process real money or Razorpay/Stripe test cards, add <code>RAZORPAY_KEY_ID</code> &amp; <code>RAZORPAY_KEY_SECRET</code> (or <code>STRIPE_SECRET_KEY</code>) to <code>backend/.env</code> and set <code>PAYMENT_GATEWAY_PROVIDER=razorpay</code> or <code>stripe</code>.
+              </p>
+            )}
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Transactions &amp; Refunds ({payments.length})</h3>
+            {payments.length === 0 ? (
+              <p style={{ color: "var(--muted)" }}>No payment transactions yet.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Gateway / Method</th>
+                    <th>Ref</th>
+                    <th>Amount</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.map((p) => (
+                    <tr key={p._id}>
+                      <td>{(p.gateway || "sandbox").toUpperCase()} / {p.method.toUpperCase()}</td>
+                      <td>{p.provider_ref || p.gateway_order_id || "-"}</td>
+                      <td>₹{Number(p.amount).toLocaleString()}</td>
+                      <td><span className="pill">{p.status}</span></td>
+                      <td>
+                        {p.status === "captured" && (
+                          <button
+                            className="btn btn-sm btn-danger"
+                            onClick={() =>
+                              api
+                                .refundPayment(p._id, { reason: "Refund issued by Admin" })
+                                .then(() => {
+                                  showToast("Refund processed");
+                                  loadAll();
+                                })
+                                .catch((e) => showToast(e.message))
+                            }
+                          >
+                            Refund
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}

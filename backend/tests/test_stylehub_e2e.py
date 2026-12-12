@@ -569,6 +569,11 @@ async def test_payment_gateway_hmac_verify_fail_refund_webhook_and_account_delet
     orig_stock = prods[0]["available_qty"]
     await client.post("/api/v1/cart/items", headers=hdr, json={"product_id": pid, "qty": 2})
 
+    # 0. Check gateway-config endpoint
+    gw_cfg = await client.get("/api/v1/payments/gateway-config")
+    assert gw_cfg.status_code == 200
+    assert gw_cfg.json()["active_gateway"] in ("sandbox", "razorpay", "stripe")
+
     # 1. Initiate payment & simulate failure -> stock MUST restore atomically
     init_fail = await client.post(
         "/api/v1/payments/initiate",

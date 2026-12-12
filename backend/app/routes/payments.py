@@ -23,6 +23,11 @@ from app.services.payment_service import PaymentService
 router = APIRouter(prefix="/payments", tags=["Payments & Gateway"])
 
 
+@router.get("/gateway-config")
+async def get_gateway_config(db: AsyncDatabase = Depends(get_database)) -> Dict[str, Any]:
+    return PaymentGatewayService(db).gateway_status()
+
+
 @router.get("", response_model=List[PaymentResponse])
 async def list_payments(
     current_user: Dict[str, Any] = Depends(get_current_user),
@@ -96,10 +101,11 @@ async def refund_payment(
 async def payment_webhook(
     request: Request,
     x_razorpay_signature: Optional[str] = Header(default=None),
+    stripe_signature: Optional[str] = Header(default=None),
     db: AsyncDatabase = Depends(get_database),
 ) -> Dict[str, Any]:
     raw = await request.body()
-    return await PaymentGatewayService(db).handle_webhook(raw, x_razorpay_signature)
+    return await PaymentGatewayService(db).handle_webhook(raw, x_razorpay_signature, stripe_signature)
 
 
 @router.patch("/{payment_id}/status", response_model=PaymentResponse)
