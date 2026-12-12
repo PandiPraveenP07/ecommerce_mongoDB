@@ -1,0 +1,229 @@
+import React, { useEffect, useState } from "react";
+import { MapPin, RotateCcw, Search, Truck } from "lucide-react";
+import { api } from "../api/client";
+import { useAuth } from "../context/AuthContext";
+
+export default function OrdersTrackingView() {
+  const { showToast, refreshUserData } = useAuth();
+  const [orders, setOrders] = useState([]);
+  const [returns, setReturns] = useState([]);
+  const [selectedShipment, setSelectedShipment] = useState(null);
+  const [trackingQuery, setTrackingQuery] = useState("");
+  const [returnTarget, setReturnTarget] = useState(null);
+  const [returnReason, setReturnReason] = useState("");
+
+  const loadOrders = async () => {
+    try {
+      const [ord, rets] = await Promise.all([api.listOrders(), api.listReturns()]);
+      setOrders(ord);
+      setReturns(rets);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  useEffect(() => {
+    loadOrders();
+  }, []);
+
+  const viewShipment = async (orderId) => {
+    try {
+      const s = await api.getShipmentByOrder(orderId);
+      setSelectedShipment(s);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleTrackByNumber = async (e) => {
+    e.preventDefault();
+    if (!trackingQuery.trim()) return;
+    try {
+      const s = await api.trackShipment(trackingQuery.trim());
+      setSelectedShipment(s);
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleCancelOrder = async (orderId) => {
+    try {
+      await api.updateOrderStatus(orderId, { status: "cancelled", note: "Cancelled by customer" });
+      showToast("Order cancelled & inventory restored atomically");
+      await loadOrders();
+      await refreshUserData();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const submitReturn = async (e) => {
+    e.preventDefault();
+    try {
+      await api.createReturn({
+        order_id: returnTarget.orderId,
+        product_id: returnTarget.productId,
+        reason: returnReason,
+      });
+      setReturnTarget(null);
+      setReturnReason("");
+      showToast("Return request submitted");
+      await loadOrders();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  return (
+    <div className="container" style={{ padding: "24px 20px 60px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
+        <h1 style={{ margin: 0 }}>Orders &amp; Live Delivery Tracking</h1>
+        <form onSubmit={handleTrackByNumber} style={{ display: "flex", gap: 8 }}>
+          <input
+            className="input"
+            placeholder="Tracking # (e.g. TRK-SH1001)"
+            value={trackingQuery}
+            onChange={(e) => setTrackingQuery(e.target.value)}
+            style={{ width: 220 }}
+          />
+          <button className="btn btn-primary btn-sm">
+            <Search size={14} /> Track
+          </button>
+        </form>
+      </div>
+
+      {selectedShipment && (
+        <div className="card" style={{ marginBottom: 20, borderColor: "var(--accent)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Truck size={18} color="#b07d4f" />
+              <strong>Tracking {selectedShipment.tracking_number}</strong>
+              <span className="pill success">{selectedShipment.status}</span>
+            </div>
+            <button className="btn btn-sm" onClick={() => setSelectedShipment(null)}>Close</button>
+          </div>
+          {selectedShipment.current_location?.coordinates && (
+            <div style={{ fontSize: "0.84rem", color: "var(--muted)", marginTop: 6 }}>
+              <MapPin size={13} style={{ verticalAlign: "middle" }} /> Live GPS (2dsphere):{" "}
+              {selectedShipment.current_location.coordinates[1].toFixed(4)},{" "}
+              {selectedShipment.current_location.coordinates[0].toFixed(4)}
+            </div>
+          )}
+          <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+            {(selectedShipment.events || []).map((ev, idx) => (
+              <div key={idx} style={{ fontSize: "0.85rem", paddingLeft: 10, borderLeft: "2px solid var(--accent)" }}>
+                <strong>{ev.status}</strong> — {ev.note}
+                <span style={{ color: "var(--muted)", marginLeft: 8, fontSize: "0.78rem" }}>
+                  {new Date(ev.timestamp).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {orders.length === 0 ? (
+        <div className="card">No orders placed yet.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {orders.map((order) => (
+            <div key={order._id} className="card">
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 10 }}>
+                <div>
+                  <strong>{order.order_number}</strong>
+                  <span style={{ marginLeft: 10, fontSize: "0.82rem", color: "var(--muted)" }}>
+                    {new Date(order.created_at).toLocaleString()}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span className="pill">{order.status}</span>
+                  <span className="pill success">Pay: {order.payment_status}</span>
+                  <strong>₹{Number(order.total_amount).toLocaleString()}</strong>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {order.items.map((it) => (
+                  <div key={it.product_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.88rem" }}>
+                    <span>{it.qty}x {it.name} ({it.sku})</span>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <span>₹{Number(it.subtotal).toLocaleString()}</span>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => setReturnTarget({ orderId: order._id, productId: it.product_id, name: it.name })}
+                      >
+                        <RotateCcw size={13} /> Return
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                <button className="btn btn-sm" onClick={() => viewShipment(order._id)}>
+                  <Truck size={14} /> Track Shipment
+                </button>
+                {["pending", "confirmed", "processing"].includes(order.status) && (
+                  <button className="btn btn-sm btn-danger" onClick={() => handleCancelOrder(order._id)}>
+                    Cancel Order
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {returns.length > 0 && (
+        <div style={{ marginTop: 28 }}>
+          <h2>Return Requests</h2>
+          <div className="card">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Return ID</th>
+                  <th>Reason</th>
+                  <th>Refund</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {returns.map((r) => (
+                  <tr key={r._id}>
+                    <td>{r._id.slice(-6)}</td>
+                    <td>{r.reason}</td>
+                    <td>₹{Number(r.refund_amount).toLocaleString()}</td>
+                    <td><span className="pill">{r.status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {returnTarget && (
+        <div className="modal-backdrop" onClick={() => setReturnTarget(null)}>
+          <div className="modal" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Return: {returnTarget.name}</h3>
+            <form onSubmit={submitReturn} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <textarea
+                className="textarea"
+                rows={3}
+                required
+                minLength={5}
+                placeholder="Reason for return..."
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+              />
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="btn btn-primary">Submit Return</button>
+                <button type="button" className="btn" onClick={() => setReturnTarget(null)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
