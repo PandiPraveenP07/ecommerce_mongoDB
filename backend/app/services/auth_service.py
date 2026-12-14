@@ -190,7 +190,15 @@ class AuthService:
                 }
             )
 
-        otp_info = await self._issue_and_send_otp(email, "verify_email")
+        try:
+            otp_info = await self._issue_and_send_otp(email, "verify_email")
+        except Exception:
+            await self.loyalty.collection.delete_many({"user_id": user_id})
+            await self.sellers.collection.delete_many({"user_id": user_id})
+            await self.delivery_agents.collection.delete_many({"user_id": user_id})
+            await self.users.delete_by_id(user_id)
+            raise
+
         token = create_access_token(str(user_id), payload.role)
         return {
             "access_token": token,

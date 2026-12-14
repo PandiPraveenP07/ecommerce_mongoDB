@@ -26,17 +26,23 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
 
+    user = cfg.SMTP_USER.strip()
+    password = cfg.SMTP_PASSWORD.replace(" ", "").strip()
+
+    def _auth_plain(_challenge=None) -> str:
+        return f"\0{user}\0{password}"
+
     if cfg.SMTP_PORT == 465:
         with smtplib.SMTP_SSL(cfg.SMTP_HOST, cfg.SMTP_PORT, timeout=15) as server:
             server.ehlo()
-            server.login(cfg.SMTP_USER.strip(), cfg.SMTP_PASSWORD.strip())
+            server.auth("PLAIN", _auth_plain, initial_response_ok=True)
             server.send_message(msg)
     else:
         with smtplib.SMTP(cfg.SMTP_HOST, cfg.SMTP_PORT, timeout=15) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
-            server.login(cfg.SMTP_USER.strip(), cfg.SMTP_PASSWORD.strip())
+            server.auth("PLAIN", _auth_plain, initial_response_ok=True)
             server.send_message(msg)
 
 
@@ -77,6 +83,13 @@ async def send_otp_email(to_email: str, code: str, purpose: str, ttl_seconds: in
         await asyncio.to_thread(_send_smtp_sync, to_email, subject, html_body, text_body)
         logger.info("Sent %s OTP email to %s via SMTP", purpose, to_email)
         return True, f"Verification code sent to {to_email}"
+    except smtplib.SMTPAuthenticationError as exc:
+        logger.error("Gmail SMTP authentication failed for %s: %s", cfg.SMTP_USER, exc)
+        raise RuntimeError(
+            "Gmail SMTP authentication rejected. Make sure SMTP_PASSWORD in backend/.env is a 16-character Google App Password (not your regular Gmail password)."
+        ) from exc
     except Exception as exc:
         logger.error("Failed to send OTP email to %s: %s", to_email, exc)
-        raise RuntimeError(f"Gmail SMTP delivery failed: {exc}") from exc
+        raise RuntimeError(
+            f"Gmail SMTP delivery failed ({exc}). Ensure SMTP_PASSWORD in backend/.env is a valid 16-character Google App Password and port 587/465 is reachable."
+        ) from exc
