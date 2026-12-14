@@ -652,3 +652,83 @@ async def test_payment_gateway_hmac_verify_fail_refund_webhook_and_account_delet
     assert (await client.get("/api/v1/auth/me", headers=new_hdr)).status_code == 401
 
 
+@pytest.mark.asyncio
+async def test_accurate_otp_attempts_cooldown_single_use_and_gmail_verification(client):
+    cfg = await client.get("/api/v1/auth/email-config")
+    assert cfg.status_code == 200
+    assert cfg.json()["otp_max_attempts"] == 5
+
+    # Register starts with is_verified=False and issues a verify_email OTP
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "pandi.test@gmail.com",
+            "password": "Password123",
+            "full_name": "Pandi Gmail",
+            "role": "customer",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    d = reg.json()
+    assert d["user"]["is_verified"] is False
+    assert d["verification_required"] is True
+    code = d["dev_otp"]
+    assert code and len(code) == 6
+
+    # Cooldown prevents immediate resend spam
+    spam = await client.post(
+        "/api/v1/auth/otp/request",
+        json={"email": "pandi.test@gmail.com", "purpose": "verify_email"},
+    )
+    assert spam.status_code == 429
+
+    # Non-digit OTP rejected cleanly
+    non_digit = await client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "pandi.test@gmail.com", "code": "abcdef", "purpose": "verify_email"},
+    )
+    assert non_digit.status_code == 400
+
+    # Wrong OTP decrements remaining attempts
+    wrong1 = await client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "pandi.test@gmail.com", "code": "000000" if code != "000000" else "111111", "purpose": "verify_email"},
+    )
+    assert wrong1.status_code == 400
+    assert "4 attempts remaining" in wrong1.json()["detail"]
+
+    # Correct OTP verifies Gmail and marks is_verified=True
+    ok = await client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "pandi.test@gmail.com", "code": code, "purpose": "verify_email"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["user"]["is_verified"] is True
+
+    # Single-use: reusing same OTP fails
+    reuse = await client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "pandi.test@gmail.com", "code": code, "purpose": "verify_email"},
+    )
+    assert reuse.status_code == 400
+
+    # 5 wrong login OTP attempts lock out and invalidate OTP
+    login_otp = await client.post(
+        "/api/v1/auth/otp/request",
+        json={"email": "pandi.test@gmail.com", "purpose": "login"},
+    )
+    assert login_otp.status_code == 200
+    bad_code = "999999" if login_otp.json()["dev_otp"] != "999999" else "888888"
+    for idx in range(4):
+        r = await client.post(
+            "/api/v1/auth/otp/verify",
+            json={"email": "pandi.test@gmail.com", "code": bad_code, "purpose": "login"},
+        )
+        assert r.status_code == 400
+    lockout = await client.post(
+        "/api/v1/auth/otp/verify",
+        json={"email": "pandi.test@gmail.com", "code": bad_code, "purpose": "login"},
+    )
+    assert lockout.status_code == 429
+
+

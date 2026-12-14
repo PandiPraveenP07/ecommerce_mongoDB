@@ -53,3 +53,7 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserPublic
+    verification_required: bool = False
+    email_sent: bool = False
+    dev_otp: Optional[str] = None
+    expires_in_seconds: Optional[int] = None

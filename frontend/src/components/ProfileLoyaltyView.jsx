@@ -4,13 +4,16 @@ import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 export default function ProfileLoyaltyView() {
-  const { user, refreshUserData, logout, showToast } = useAuth();
+  const { user, refreshUserData, loginWithToken, logout, showToast } = useAuth();
   const [fullName, setFullName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
   const [addresses, setAddresses] = useState([]);
   const [loyalty, setLoyalty] = useState([]);
   const [history, setHistory] = useState([]);
   const [showLegal, setShowLegal] = useState(false);
+  const [verifyOtpSent, setVerifyOtpSent] = useState(false);
+  const [verifyDevOtp, setVerifyDevOtp] = useState("");
+  const [verifyCode, setVerifyCode] = useState("");
 
   const loadData = async () => {
     try {
@@ -67,8 +70,67 @@ export default function ProfileLoyaltyView() {
       <div className="grid-2" style={{ marginBottom: 22 }}>
         <form onSubmit={saveProfile} className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <h3 style={{ margin: 0 }}>Customer Profile</h3>
-          <span className="pill" style={{ alignSelf: "flex-start" }}>Role: {user.role}</span>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <span className="pill">Role: {user.role}</span>
+            <span className={`pill ${user.is_verified ? "success" : "warning"}`}>
+              {user.is_verified ? "Email Verified" : "Email Unverified"}
+            </span>
+          </div>
           <input className="input" value={user.email} disabled />
+          {!user.is_verified && (
+            <div className="card" style={{ background: "var(--surface-alt)", padding: 10 }}>
+              {!verifyOtpSent ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={async () => {
+                    try {
+                      const res = await api.requestOtp({ email: user.email, purpose: "verify_email" });
+                      setVerifyOtpSent(true);
+                      setVerifyDevOtp(res.dev_otp || "");
+                      showToast(res.email_sent ? `OTP sent to ${user.email}` : "Verification OTP generated");
+                    } catch (err) {
+                      showToast(err.message);
+                    }
+                  }}
+                >
+                  Send Gmail Verification OTP
+                </button>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {verifyDevOtp && <span className="pill success">Dev OTP: {verifyDevOtp}</span>}
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      className="input"
+                      placeholder="6-digit OTP"
+                      value={verifyCode}
+                      onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ""))}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={async () => {
+                        try {
+                          const res = await api.verifyOtp({
+                            email: user.email,
+                            code: verifyCode,
+                            purpose: "verify_email",
+                          });
+                          await loginWithToken(res);
+                          setVerifyOtpSent(false);
+                          showToast("Email verified!");
+                        } catch (err) {
+                          showToast(err.message);
+                        }
+                      }}
+                    >
+                      Verify
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Full Name" />
           <input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone" />
           <button className="btn btn-primary btn-sm" style={{ alignSelf: "flex-start" }}>

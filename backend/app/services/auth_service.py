@@ -1,6 +1,7 @@
-"""Authentication and OTP service."""
+"""Authentication, strict OTP verification, and Gmail SMTP dispatch service."""
 
-from datetime import timedelta
+import hmac
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 from pymongo.asynchronous.database import AsyncDatabase
@@ -19,6 +20,7 @@ from app.schemas.auth import (
     PasswordResetConfirmRequest,
     RegisterRequest,
 )
+from app.utils.email_service import is_smtp_configured, send_otp_email
 from app.utils.security import (
     create_access_token,
     generate_otp,
@@ -27,6 +29,10 @@ from app.utils.security import (
     slugify,
     verify_password,
 )
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
 class AuthService:
@@ -38,8 +44,91 @@ class AuthService:
         self.otps = OTPRecordRepository(db)
         self.loyalty = LoyaltyTransactionRepository(db)
 
+    async def _issue_and_send_otp(self, email: str, purpose: str) -> Dict[str, Any]:
+        settings = get_settings()
+        normalized_email = email.strip().lower()
+        existing = await self.otps.find_valid(normalized_email, purpose)
+        if existing and existing.get("created_at"):
+            elapsed = (utc_now() - _as_utc(existing["created_at"])).total_seconds()
+            if elapsed < settings.OTP_RESEND_COOLDOWN_SECONDS:
+                wait_sec = int(settings.OTP_RESEND_COOLDOWN_SECONDS - elapsed) + 1
+                raise DomainError(
+                    f"Please wait {wait_sec}s before requesting another OTP.",
+                    status_code=429,
+                )
+
+        code = generate_otp(6)
+        expires_at = utc_now() + timedelta(seconds=settings.OTP_EXPIRE_SECONDS)
+        await self.otps.upsert_otp(normalized_email, purpose, hash_otp(code), expires_at)
+
+        try:
+            email_sent, status_msg = await send_otp_email(
+                normalized_email, code, purpose, settings.OTP_EXPIRE_SECONDS
+            )
+        except RuntimeError as exc:
+            # Remove unsent OTP record so user can retry immediately
+            rec = await self.otps.find_valid(normalized_email, purpose)
+            if rec:
+                await self.otps.delete_by_id(rec["_id"])
+            raise DomainError(str(exc), status_code=502) from exc
+
+        resp: Dict[str, Any] = {
+            "message": status_msg,
+            "email_sent": email_sent,
+            "smtp_configured": is_smtp_configured(),
+            "expires_in_seconds": settings.OTP_EXPIRE_SECONDS,
+            "cooldown_seconds": settings.OTP_RESEND_COOLDOWN_SECONDS,
+        }
+        # Only expose dev_otp locally when SMTP is NOT configured
+        if not email_sent and settings.APP_ENV != "production":
+            resp["dev_otp"] = code
+        return resp
+
+    async def _consume_valid_otp(self, email: str, purpose: str, raw_code: str) -> None:
+        settings = get_settings()
+        normalized_email = email.strip().lower()
+        code = raw_code.strip()
+        if not code.isdigit():
+            raise DomainError("OTP code must contain digits only", status_code=400)
+
+        record = await self.otps.find_valid(normalized_email, purpose)
+        if not record:
+            raise DomainError("OTP expired or not found. Please request a new code.", status_code=400)
+
+        attempts = int(record.get("attempts", 0))
+        max_attempts = settings.OTP_MAX_ATTEMPTS
+        if attempts >= max_attempts:
+            await self.otps.delete_by_id(record["_id"])
+            raise DomainError("Maximum OTP attempts exceeded. Please request a new OTP.", status_code=429)
+
+        expected_hash = record["code_hash"]
+        provided_hash = hash_otp(code)
+        if not hmac.compare_digest(expected_hash, provided_hash):
+            new_attempts = attempts + 1
+            if new_attempts >= max_attempts:
+                await self.otps.delete_by_id(record["_id"])
+                raise DomainError(
+                    "Too many incorrect OTP attempts. Code invalidated; request a new OTP.",
+                    status_code=429,
+                )
+            await self.otps.collection.update_one(
+                {"_id": record["_id"]}, {"$inc": {"attempts": 1}}
+            )
+            remaining = max_attempts - new_attempts
+            raise DomainError(
+                f"Invalid OTP code ({remaining} attempt{'s' if remaining != 1 else ''} remaining)",
+                status_code=400,
+            )
+
+        # Single-use atomic delete so the same OTP cannot be replayed
+        deleted = await self.otps.collection.delete_one(
+            {"_id": record["_id"], "code_hash": expected_hash}
+        )
+        if deleted.deleted_count == 0:
+            raise DomainError("OTP has already been used", status_code=400)
+
     async def register(self, payload: RegisterRequest) -> Dict[str, Any]:
-        email = payload.email.lower()
+        email = payload.email.strip().lower()
         if await self.users.find_by_email(email):
             raise ConflictError("An account with this email already exists.")
 
@@ -53,7 +142,7 @@ class AuthService:
             "role": payload.role,
             "loyalty_points": welcome_points,
             "is_active": True,
-            "is_verified": True,
+            "is_verified": False,
             "created_at": now,
             "updated_at": now,
         }
@@ -101,11 +190,20 @@ class AuthService:
                 }
             )
 
+        otp_info = await self._issue_and_send_otp(email, "verify_email")
         token = create_access_token(str(user_id), payload.role)
-        return {"access_token": token, "token_type": "bearer", "user": created_user}
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user": created_user,
+            "verification_required": True,
+            "email_sent": otp_info["email_sent"],
+            "dev_otp": otp_info.get("dev_otp"),
+            "expires_in_seconds": otp_info["expires_in_seconds"],
+        }
 
     async def login(self, payload: LoginRequest) -> Dict[str, Any]:
-        user = await self.users.find_by_email(payload.email)
+        user = await self.users.find_by_email(payload.email.strip().lower())
         if not user or not verify_password(payload.password, user["password_hash"]):
             raise DomainError("Invalid email or password", status_code=401)
         if not user.get("is_active", True):
@@ -114,69 +212,43 @@ class AuthService:
         return {"access_token": token, "token_type": "bearer", "user": user}
 
     async def reset_password_with_otp(self, payload: PasswordResetConfirmRequest) -> Dict[str, str]:
-        record = await self.otps.find_valid(payload.email, "password_reset")
-        if not record:
-            raise DomainError("Password reset OTP expired or not found", status_code=400)
-        if record["code_hash"] != hash_otp(payload.code):
-            raise DomainError("Invalid OTP code", status_code=400)
-        await self.otps.delete_by_id(record["_id"])
-        user = await self.users.find_by_email(payload.email)
+        email = payload.email.strip().lower()
+        await self._consume_valid_otp(email, "password_reset", payload.code)
+        user = await self.users.find_by_email(email)
         if not user:
             raise NotFoundError("User not found")
         await self.users.update_by_id(
             user["_id"],
-            {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": utc_now()}},
+            {
+                "$set": {
+                    "password_hash": hash_password(payload.new_password),
+                    "is_verified": True,
+                    "updated_at": utc_now(),
+                }
+            },
         )
         return {"message": "Password updated successfully"}
 
     async def request_otp(self, payload: OTPRequest) -> Dict[str, Any]:
-        user = await self.users.find_by_email(payload.email)
+        email = payload.email.strip().lower()
+        user = await self.users.find_by_email(email)
         if not user:
             raise NotFoundError("No user found for that email")
-        settings = get_settings()
-        code = generate_otp(6)
-        expires_at = utc_now() + timedelta(seconds=settings.OTP_EXPIRE_SECONDS)
-        await self.otps.upsert_otp(payload.email, payload.purpose, hash_otp(code), expires_at)
-        # In production this dispatches via email/SMS provider; returned in dev for testability
-        response: Dict[str, Any] = {
-            "message": "OTP generated with TTL expiry",
-            "expires_in_seconds": settings.OTP_EXPIRE_SECONDS,
-        }
-        if settings.APP_ENV != "production":
-            response["dev_otp"] = code
-        return response
+        return await self._issue_and_send_otp(email, payload.purpose)
 
     async def verify_otp(self, payload: OTPVerifyRequest) -> Dict[str, Any]:
-        record = await self.otps.find_valid(payload.email, payload.purpose)
-        if not record:
-            raise DomainError("OTP expired or not found", status_code=400)
-        if record["code_hash"] != hash_otp(payload.code):
-            await self.otps.collection.update_one({"_id": record["_id"]}, {"$inc": {"attempts": 1}})
-            raise DomainError("Invalid OTP code", status_code=400)
-        await self.otps.delete_by_id(record["_id"])
+        email = payload.email.strip().lower()
+        await self._consume_valid_otp(email, payload.purpose, payload.code)
 
-        user = await self.users.find_by_email(payload.email)
+        user = await self.users.find_by_email(email)
         if not user:
             raise NotFoundError("User not found")
-        if payload.purpose == "verify_email":
-            user = await self.users.update_by_id(
-                user["_id"], {"$set": {"is_verified": True, "updated_at": utc_now()}}
-            ) or user
+        if payload.purpose in ("verify_email", "login") and not user.get("is_verified", False):
+            user = (
+                await self.users.update_by_id(
+                    user["_id"], {"$set": {"is_verified": True, "updated_at": utc_now()}}
+                )
+                or user
+            )
         token = create_access_token(str(user["_id"]), user["role"])
         return {"access_token": token, "token_type": "bearer", "user": user}
-
-    async def reset_password_with_otp(self, payload: PasswordResetConfirmRequest) -> Dict[str, str]:
-        record = await self.otps.find_valid(payload.email, "password_reset")
-        if not record:
-            raise DomainError("Password reset OTP expired or not found", status_code=400)
-        if record["code_hash"] != hash_otp(payload.code):
-            raise DomainError("Invalid OTP code", status_code=400)
-        await self.otps.delete_by_id(record["_id"])
-        user = await self.users.find_by_email(payload.email)
-        if not user:
-            raise NotFoundError("User not found")
-        await self.users.update_by_id(
-            user["_id"],
-            {"$set": {"password_hash": hash_password(payload.new_password), "updated_at": utc_now()}},
-        )
-        return {"message": "Password updated successfully"}

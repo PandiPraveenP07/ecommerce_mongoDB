@@ -38,6 +38,7 @@ export const api = {
   requestOtp: (payload) => request("/auth/otp/request", { method: "POST", body: JSON.stringify(payload) }),
   verifyOtp: (payload) => request("/auth/otp/verify", { method: "POST", body: JSON.stringify(payload) }),
   resetPassword: (payload) => request("/auth/password-reset", { method: "POST", body: JSON.stringify(payload) }),
+  emailConfig: () => request("/auth/email-config"),
   me: () => request("/auth/me"),
 
   // Users & Addresses
