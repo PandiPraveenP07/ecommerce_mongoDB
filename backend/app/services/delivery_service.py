@@ -143,6 +143,10 @@ class DeliveryService:
         shipment = await self.shipments.find_by_tracking(tracking_number)
         if not shipment:
             raise NotFoundError("Tracking number not found")
+        order = await self.orders.find_by_id(shipment["order_id"])
+        if order:
+            shipment["order_number"] = order.get("order_number")
+            shipment["destination_address"] = order.get("shipping_address_snapshot")
         return _attach_route_metrics(shipment)
 
     async def list_shipments(

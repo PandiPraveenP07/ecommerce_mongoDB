@@ -25,8 +25,8 @@ export default function CheckoutModal({ onClose, onSuccess }) {
     state: "Karnataka",
     postal_code: "560001",
     country: "India",
-    lat: 12.9716,
-    lng: 77.5946,
+    lat: null,
+    lng: null,
     is_default: true,
   });
 

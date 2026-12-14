@@ -13,6 +13,7 @@ export default function OrdersTrackingView() {
   const [trackingQuery, setTrackingQuery] = useState("");
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnReason, setReturnReason] = useState("");
+  const [routeFromCourier, setRouteFromCourier] = useState(false);
 
   const loadOrders = async () => {
     try {
@@ -104,9 +105,17 @@ export default function OrdersTrackingView() {
             </div>
             <button className="btn btn-sm" onClick={() => setSelectedShipment(null)}>Close</button>
           </div>
+          {selectedShipment.destination_address && (
+            <div style={{ fontSize: "0.84rem", color: "var(--muted)", marginTop: 6 }}>
+              <MapPin size={13} style={{ verticalAlign: "middle" }} /> Destination:{" "}
+              <strong>{selectedShipment.destination_address.recipient_name}</strong> —{" "}
+              {selectedShipment.destination_address.line1}, {selectedShipment.destination_address.city}{" "}
+              {selectedShipment.destination_address.state} {selectedShipment.destination_address.postal_code}
+            </div>
+          )}
           {selectedShipment.current_location?.coordinates && (
-            <>
-              <div style={{ fontSize: "0.84rem", color: "var(--muted)", marginTop: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+              <div style={{ fontSize: "0.84rem", color: "var(--muted)" }}>
                 <MapPin size={13} style={{ verticalAlign: "middle" }} /> Live Courier GPS (2dsphere):{" "}
                 {selectedShipment.current_location.coordinates[1].toFixed(4)},{" "}
                 {selectedShipment.current_location.coordinates[0].toFixed(4)}
@@ -114,14 +123,42 @@ export default function OrdersTrackingView() {
                   ? ` • ${selectedShipment.distance_km} km from destination (~${selectedShipment.eta_minutes} min ETA)`
                   : ""}
               </div>
-              <LocationMapEmbed
-                lat={selectedShipment.current_location.coordinates[1]}
-                lng={selectedShipment.current_location.coordinates[0]}
-                title="Live Courier Location"
-                distanceKm={selectedShipment.distance_km}
-                etaMinutes={selectedShipment.eta_minutes}
-              />
-            </>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setRouteFromCourier((v) => !v)}
+              >
+                {routeFromCourier ? "Switch Origin: My Current Location" : "Switch Origin: Courier GPS"}
+              </button>
+            </div>
+          )}
+          {(selectedShipment.destination_location?.coordinates ||
+            selectedShipment.destination_address ||
+            selectedShipment.current_location?.coordinates) && (
+            <LocationMapEmbed
+              lat={
+                selectedShipment.destination_location?.coordinates?.[1] ??
+                selectedShipment.current_location?.coordinates?.[1]
+              }
+              lng={
+                selectedShipment.destination_location?.coordinates?.[0] ??
+                selectedShipment.current_location?.coordinates?.[0]
+              }
+              originLat={selectedShipment.current_location?.coordinates?.[1]}
+              originLng={selectedShipment.current_location?.coordinates?.[0]}
+              originLabel="Courier GPS"
+              destinationAddress={selectedShipment.destination_address}
+              useDeviceOrigin={!routeFromCourier}
+              preferExplicitOrigin={routeFromCourier}
+              directionMode={true}
+              title={
+                selectedShipment.destination_address
+                  ? "Delivery Route to Destination"
+                  : "Live Courier Location"
+              }
+              distanceKm={selectedShipment.distance_km}
+              etaMinutes={selectedShipment.eta_minutes}
+            />
           )}
           <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
             {(selectedShipment.events || []).map((ev, idx) => (

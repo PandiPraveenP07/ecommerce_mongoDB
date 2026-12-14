@@ -17,6 +17,7 @@ export default function DeliveryAgentHomeView() {
   const [shipments, setShipments] = useState([]);
   const [nearbyAgents, setNearbyAgents] = useState([]);
   const [coords, setCoords] = useState({ lat: 12.9716, lng: 77.5946 });
+  const [gpsCaptured, setGpsCaptured] = useState(false);
   const [filterStatus, setFilterStatus] = useState("nearest"); // nearest | active | delivered | all
   const [autoTrack, setAutoTrack] = useState(false);
   const [expandedMapId, setExpandedMapId] = useState(null);
@@ -67,6 +68,7 @@ export default function DeliveryAgentHomeView() {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         setCoords({ lat, lng });
+        setGpsCaptured(true);
         try {
           const updated = await api.updateMyAgentLocation({ lat, lng });
           setAgent(updated);
@@ -103,6 +105,7 @@ export default function DeliveryAgentHomeView() {
       const updated = await api.updateMyAgentLocation({ lat: Number(latVal), lng: Number(lngVal) });
       setAgent(updated);
       setCoords({ lat: Number(latVal), lng: Number(lngVal) });
+      setGpsCaptured(true);
       showToast("Live 2dsphere GPS synced to shipments & customers");
       await loadDispatch();
     } catch (err) {
@@ -311,7 +314,7 @@ export default function DeliveryAgentHomeView() {
                 )}
 
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-                  {destLat !== undefined && destLng !== undefined && (
+                  {((destLat !== undefined && destLng !== undefined) || s.destination_address) && (
                     <button
                       className="btn btn-sm"
                       onClick={() => setExpandedMapId(isMapOpen ? null : s._id)}
@@ -334,12 +337,16 @@ export default function DeliveryAgentHomeView() {
                   )}
                 </div>
 
-                {isMapOpen && destLat !== undefined && destLng !== undefined && (
+                {isMapOpen && ((destLat !== undefined && destLng !== undefined) || s.destination_address) && (
                   <LocationMapEmbed
                     lat={destLat}
                     lng={destLng}
-                    originLat={Number(coords.lat)}
-                    originLng={Number(coords.lng)}
+                    originLat={gpsCaptured ? Number(coords.lat) : undefined}
+                    originLng={gpsCaptured ? Number(coords.lng) : undefined}
+                    originLabel="Courier GPS"
+                    destinationAddress={s.destination_address}
+                    useDeviceOrigin={true}
+                    preferExplicitOrigin={gpsCaptured}
                     title={`Customer Drop-Off: ${s.destination_address?.recipient_name || s.tracking_number}`}
                     distanceKm={s.distance_km}
                     etaMinutes={s.eta_minutes}

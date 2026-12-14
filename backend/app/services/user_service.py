@@ -1,13 +1,45 @@
-"""Customer profile and address book service."""
+"""Customer profile and address book service with address geocoding."""
 
-from typing import Any, Dict, List
+import logging
+from typing import Any, Dict, List, Optional
 from bson import ObjectId
+import httpx
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.middleware.error_handler import ForbiddenError, NotFoundError
 from app.models.common import GeoPoint, utc_now
 from app.repositories.user_repository import AddressRepository, UserRepository
 from app.schemas.user import AddressCreate, AddressUpdate, UserUpdate
+
+logger = logging.getLogger("stylehub.geocode")
+
+
+async def geocode_address(
+    line1: str, city: str, state: str, postal_code: str, country: str
+) -> Optional[Dict[str, Any]]:
+    """Best-effort geocoding via OpenStreetMap Nominatim; returns GeoJSON Point or None."""
+    queries = [
+        f"{line1}, {city}, {state} {postal_code}, {country}",
+        f"{city}, {state} {postal_code}, {country}",
+        f"{city}, {country}",
+    ]
+    headers = {"User-Agent": "STYLEHUB-Ecommerce/2.0"}
+    try:
+        async with httpx.AsyncClient(timeout=4.0, headers=headers) as client:
+            for q in queries:
+                res = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={"q": q, "format": "json", "limit": 1},
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    if data:
+                        lat = float(data[0]["lat"])
+                        lng = float(data[0]["lon"])
+                        return GeoPoint.from_lat_lng(lat, lng).model_dump()
+    except Exception as exc:
+        logger.debug("Geocoding fallback for '%s, %s': %s", city, country, exc)
+    return None
 
 
 class UserService:
@@ -33,11 +65,13 @@ class UserService:
         if payload.is_default:
             await self.addresses.clear_default_for_user(user_id)
         data = payload.model_dump(exclude={"lat", "lng"})
-        location = (
-            GeoPoint.from_lat_lng(payload.lat, payload.lng).model_dump()
-            if payload.lat is not None and payload.lng is not None
-            else GeoPoint.from_lat_lng(12.9716, 77.5946).model_dump()
-        )
+        if payload.lat is not None and payload.lng is not None:
+            location = GeoPoint.from_lat_lng(payload.lat, payload.lng).model_dump()
+        else:
+            location = await geocode_address(
+                payload.line1, payload.city, payload.state, payload.postal_code, payload.country
+            ) or GeoPoint.from_lat_lng(12.9716, 77.5946).model_dump()
+
         doc = {
             **data,
             "user_id": user_id,
