@@ -20,6 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.config.database import db_manager  # noqa: E402
+from app.config.settings import get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.domain import COLLECTION_INDEXES, COLLECTION_NAMES  # noqa: E402
 
@@ -473,7 +474,10 @@ class InMemoryDatabase:
 
 
 @pytest_asyncio.fixture
-async def test_db():
+async def test_db(monkeypatch):
+    monkeypatch.setenv("SMTP_USER", "")
+    monkeypatch.setenv("SMTP_PASSWORD", "")
+    get_settings.cache_clear()
     db = InMemoryDatabase("stylehub_db")
     db_manager.set_database_override(db, supports_transactions=False)
     for name in COLLECTION_NAMES:

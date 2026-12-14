@@ -26,12 +26,18 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
 
-    with smtplib.SMTP(cfg.SMTP_HOST, cfg.SMTP_PORT, timeout=15) as server:
-        server.ehlo()
-        server.starttls()
-        server.ehlo()
-        server.login(cfg.SMTP_USER.strip(), cfg.SMTP_PASSWORD.strip())
-        server.send_message(msg)
+    if cfg.SMTP_PORT == 465:
+        with smtplib.SMTP_SSL(cfg.SMTP_HOST, cfg.SMTP_PORT, timeout=15) as server:
+            server.ehlo()
+            server.login(cfg.SMTP_USER.strip(), cfg.SMTP_PASSWORD.strip())
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(cfg.SMTP_HOST, cfg.SMTP_PORT, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(cfg.SMTP_USER.strip(), cfg.SMTP_PASSWORD.strip())
+            server.send_message(msg)
 
 
 async def send_otp_email(to_email: str, code: str, purpose: str, ttl_seconds: int) -> Tuple[bool, str]:
