@@ -254,6 +254,21 @@ async def test_analytics_aggregation_and_geospatial_delivery(client):
     assert len(nearby.json()) >= 1
     assert "distance_meters" in nearby.json()[0]
 
+    # Delivery Agent updates live GPS -> propagates to active shipments & /my-route returns distance_km/eta_minutes
+    agent_tok = (await client.post("/api/v1/auth/login", json={"email": "agent@stylehub.com", "password": "Agent@123"})).json()["access_token"]
+    agent_hdr = {"Authorization": f"Bearer {agent_tok}"}
+    loc_upd = await client.patch(
+        "/api/v1/delivery/agents/location",
+        headers=agent_hdr,
+        json={"lat": 12.9750, "lng": 77.6200},
+    )
+    assert loc_upd.status_code == 200
+    route = await client.get("/api/v1/delivery/shipments/my-route", headers=agent_hdr)
+    assert route.status_code == 200
+    assert len(route.json()) >= 1
+    assert route.json()[0]["distance_km"] is not None
+    assert route.json()[0]["eta_minutes"] >= 2
+
 
 @pytest.mark.asyncio
 async def test_crud_for_sellers_categories_brands_coupons_inventory_shipments_returns(client):

@@ -1,6 +1,7 @@
 """Delivery agent geospatial tracking and shipment lifecycle service."""
 
-from typing import Any, Dict, List
+import math
+from typing import Any, Dict, List, Optional
 from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 
@@ -15,6 +16,29 @@ from app.schemas.delivery_agent import (
     LocationUpdate,
     ShipmentUpdateStatus,
 )
+from app.utils.change_streams import broadcaster
+
+
+def _haversine_km(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a)), 2)
+
+
+def _attach_route_metrics(
+    shipment: Dict[str, Any], origin_coords: Optional[List[float]] = None
+) -> Dict[str, Any]:
+    src = origin_coords or (shipment.get("current_location") or {}).get("coordinates")
+    dst = (shipment.get("destination_location") or {}).get("coordinates")
+    if src and dst and len(src) == 2 and len(dst) == 2:
+        dist_km = _haversine_km(src[0], src[1], dst[0], dst[1])
+        shipment["distance_km"] = dist_km
+        # Estimate ~28 km/h urban courier speed + 3 min buffer
+        shipment["eta_minutes"] = max(int(round((dist_km / 28.0) * 60)) + 3, 2)
+    return shipment
 
 
 class DeliveryService:
@@ -60,10 +84,38 @@ class DeliveryService:
         agent = await self.agents.find_by_user_id(actor["_id"])
         if not agent:
             raise NotFoundError("Delivery agent profile not found")
+        now = utc_now()
         point = GeoPoint.from_lat_lng(payload.lat, payload.lng).model_dump()
-        return await self.agents.update_by_id(
-            agent["_id"], {"$set": {"current_location": point, "updated_at": utc_now()}}
+        updated_agent = await self.agents.update_by_id(
+            agent["_id"], {"$set": {"current_location": point, "updated_at": now}}
         ) or agent
+
+        # Propagate live GPS location to active shipments & notify customers over WebSocket
+        active_ships = await self.shipments.find_many(
+            {
+                "delivery_agent_id": agent["_id"],
+                "status": {"$in": ["packed", "in_transit", "out_for_delivery"]},
+            },
+            limit=25,
+        )
+        for s in active_ships:
+            await self.shipments.update_by_id(
+                s["_id"], {"$set": {"current_location": point, "updated_at": now}}
+            )
+            order = await self.orders.find_by_id(s["order_id"])
+            if order:
+                await broadcaster.push_to_user(
+                    str(order["user_id"]),
+                    {
+                        "event": "shipment_location",
+                        "order_id": str(order["_id"]),
+                        "order_number": order["order_number"],
+                        "status": s["status"],
+                        "lat": payload.lat,
+                        "lng": payload.lng,
+                    },
+                )
+        return updated_agent
 
     async def find_nearby_agents(
         self, lat: float, lng: float, max_distance_km: float = 20.0
@@ -83,15 +135,19 @@ class DeliveryService:
         shipment = await self.shipments.find_by_order_id(order_id)
         if not shipment:
             raise NotFoundError("Shipment not found for order")
-        return shipment
+        shipment["order_number"] = order.get("order_number")
+        shipment["destination_address"] = order.get("shipping_address_snapshot")
+        return _attach_route_metrics(shipment)
 
     async def get_shipment_by_tracking(self, tracking_number: str) -> Dict[str, Any]:
         shipment = await self.shipments.find_by_tracking(tracking_number)
         if not shipment:
             raise NotFoundError("Tracking number not found")
-        return shipment
+        return _attach_route_metrics(shipment)
 
-    async def list_shipments(self, limit: int = 50) -> List[Dict[str, Any]]:
+    async def list_shipments(
+        self, limit: int = 50, origin_coords: Optional[List[float]] = None
+    ) -> List[Dict[str, Any]]:
         ships = await self.shipments.find_many({}, sort=[("created_at", -1)], limit=limit)
         if not ships:
             return []
@@ -103,7 +159,17 @@ class DeliveryService:
             if ord_doc:
                 s["order_number"] = ord_doc.get("order_number")
                 s["destination_address"] = ord_doc.get("shipping_address_snapshot")
+            _attach_route_metrics(s, origin_coords=origin_coords)
         return ships
+
+    async def get_agent_route(self, actor: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Return active deliveries sorted by nearest distance from agent's 2dsphere GPS location."""
+        agent = await self.agents.find_by_user_id(actor["_id"])
+        origin = (agent or {}).get("current_location", {}).get("coordinates")
+        ships = await self.list_shipments(limit=50, origin_coords=origin)
+        active = [s for s in ships if s.get("status") not in ("delivered", "returned")]
+        active.sort(key=lambda s: s.get("distance_km") if s.get("distance_km") is not None else 99999.0)
+        return active
 
     async def update_shipment_status(
         self, shipment_id: ObjectId, payload: ShipmentUpdateStatus

@@ -61,5 +61,7 @@ class ShipmentResponse(MongoBaseModel):
     events: List[Dict[str, Any]] = Field(default_factory=list)
     order_number: Optional[str] = None
     destination_address: Optional[Dict[str, Any]] = None
+    distance_km: Optional[float] = None
+    eta_minutes: Optional[int] = None
     created_at: datetime
     updated_at: Optional[datetime] = None

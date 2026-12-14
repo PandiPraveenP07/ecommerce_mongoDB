@@ -138,6 +138,7 @@ export const api = {
   updateMyAgentLocation: (payload) =>
     request("/delivery/agents/location", { method: "PATCH", body: JSON.stringify(payload) }),
   listShipments: () => request("/delivery/shipments"),
+  myDeliveryRoute: () => request("/delivery/shipments/my-route"),
   getShipmentByOrder: (orderId) => request(`/delivery/shipments/order/${orderId}`),
   trackShipment: (trackingNumber) => request(`/delivery/shipments/track/${encodeURIComponent(trackingNumber)}`),
   updateShipmentStatus: (shipmentId, payload) =>

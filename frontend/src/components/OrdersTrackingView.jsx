@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { MapPin, Receipt, RotateCcw, Search, Truck } from "lucide-react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import LocationMapEmbed from "./LocationMapEmbed";
 
 export default function OrdersTrackingView() {
   const { showToast, refreshUserData } = useAuth();
@@ -104,11 +105,23 @@ export default function OrdersTrackingView() {
             <button className="btn btn-sm" onClick={() => setSelectedShipment(null)}>Close</button>
           </div>
           {selectedShipment.current_location?.coordinates && (
-            <div style={{ fontSize: "0.84rem", color: "var(--muted)", marginTop: 6 }}>
-              <MapPin size={13} style={{ verticalAlign: "middle" }} /> Live GPS (2dsphere):{" "}
-              {selectedShipment.current_location.coordinates[1].toFixed(4)},{" "}
-              {selectedShipment.current_location.coordinates[0].toFixed(4)}
-            </div>
+            <>
+              <div style={{ fontSize: "0.84rem", color: "var(--muted)", marginTop: 6 }}>
+                <MapPin size={13} style={{ verticalAlign: "middle" }} /> Live Courier GPS (2dsphere):{" "}
+                {selectedShipment.current_location.coordinates[1].toFixed(4)},{" "}
+                {selectedShipment.current_location.coordinates[0].toFixed(4)}
+                {selectedShipment.distance_km !== null && selectedShipment.distance_km !== undefined
+                  ? ` • ${selectedShipment.distance_km} km from destination (~${selectedShipment.eta_minutes} min ETA)`
+                  : ""}
+              </div>
+              <LocationMapEmbed
+                lat={selectedShipment.current_location.coordinates[1]}
+                lng={selectedShipment.current_location.coordinates[0]}
+                title="Live Courier Location"
+                distanceKm={selectedShipment.distance_km}
+                etaMinutes={selectedShipment.eta_minutes}
+              />
+            </>
           )}
           <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
             {(selectedShipment.events || []).map((ev, idx) => (

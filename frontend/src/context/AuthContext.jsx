@@ -71,6 +71,8 @@ export function AuthProvider({ children }) {
             showToast(`Payment confirmed for ${data.order_number}`);
           } else if (data.event === "payment_failed") {
             showToast(`Payment failed for ${data.order_number}`);
+          } else if (data.event === "shipment_location") {
+            showToast(`Courier location updated for ${data.order_number}`);
           } else {
             showToast(`Order ${data.order_number}: ${data.status}`);
           }

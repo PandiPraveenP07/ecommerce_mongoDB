@@ -80,10 +80,23 @@ async def update_agent(
 
 @router.get("/shipments", response_model=List[ShipmentResponse])
 async def list_shipments(
-    _: Dict[str, Any] = Depends(require_roles("admin", "delivery_agent", "seller")),
+    current_user: Dict[str, Any] = Depends(require_roles("admin", "delivery_agent", "seller")),
     db: AsyncDatabase = Depends(get_database),
 ) -> List[Dict[str, Any]]:
-    return await DeliveryService(db).list_shipments()
+    svc = DeliveryService(db)
+    origin = None
+    if current_user["role"] == "delivery_agent":
+        agent = await svc.agents.find_by_user_id(current_user["_id"])
+        origin = (agent or {}).get("current_location", {}).get("coordinates")
+    return await svc.list_shipments(origin_coords=origin)
+
+
+@router.get("/shipments/my-route", response_model=List[ShipmentResponse])
+async def get_my_delivery_route(
+    current_user: Dict[str, Any] = Depends(require_roles("delivery_agent", "admin")),
+    db: AsyncDatabase = Depends(get_database),
+) -> List[Dict[str, Any]]:
+    return await DeliveryService(db).get_agent_route(current_user)
 
 
 @router.get("/shipments/order/{order_id}", response_model=ShipmentResponse)
